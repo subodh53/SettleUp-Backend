@@ -1,4 +1,4 @@
-import { UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, UnauthorizedException } from '@nestjs/common';
 import type { Knex } from 'knex';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UserRow } from '../database/rows.js';
@@ -196,5 +196,58 @@ describe('AuthService', () => {
       expires_at: new Date(Date.now() - 60_000),
     });
     await expect(service.me('expired-token')).rejects.toBeInstanceOf(UnauthorizedException);
+  });
+
+  it('accepting an invite claims the shadow user without a second row', async () => {
+    const { users, emailTokens, sessions, service } = setup();
+    const claimed: UserRow = {
+      ...invitedUser,
+      name: 'Ben',
+      status: 'ACTIVE',
+      email_verified_at: new Date(),
+    };
+    (emailTokens.findUsable as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: 'invite-1',
+      user_id: 'user-1',
+    });
+    (emailTokens.markUsed as ReturnType<typeof vi.fn>).mockResolvedValue(1);
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(invitedUser);
+    (users.update as ReturnType<typeof vi.fn>).mockResolvedValue(claimed);
+
+    const result = await service.acceptInvite({
+      token: 'invite-token',
+      name: 'Ben',
+      password: 'password123',
+    });
+
+    expect(users.create).not.toHaveBeenCalled();
+    expect(users.update).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({
+        name: 'Ben',
+        password_hash: expect.stringMatching(/^\$argon2id\$/),
+        status: 'ACTIVE',
+      }),
+      expect.anything(),
+    );
+    expect(result.user).toMatchObject({ id: 'user-1', name: 'Ben', status: 'ACTIVE' });
+    expect(sessions.create).toHaveBeenCalledWith(
+      'user-1',
+      expect.any(String),
+      expect.any(Date),
+      expect.anything(),
+    );
+  });
+
+  it('rejects invite acceptance with a short password or unknown token', async () => {
+    const { emailTokens, service } = setup();
+    (emailTokens.findUsable as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+
+    await expect(
+      service.acceptInvite({ token: 't', name: 'Ben', password: 'short' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.acceptInvite({ token: 'unknown', name: 'Ben', password: 'password123' }),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 });

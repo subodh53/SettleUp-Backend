@@ -15,7 +15,12 @@ import {
   hashToken,
   verifyPassword,
 } from './crypto.js';
-import type { LoginRequest, RegisterRequest, UserProfile } from './dto.js';
+import type {
+  AcceptInviteRequest,
+  LoginRequest,
+  RegisterRequest,
+  UserProfile,
+} from './dto.js';
 import { SessionsRepository } from './sessions.repository.js';
 import { UsersRepository } from './users.repository.js';
 
@@ -123,6 +128,62 @@ export class AuthService {
       );
 
       return { token: sessionToken, user: profile(verified) };
+    });
+  }
+
+  async acceptInvite(
+    dto: AcceptInviteRequest,
+  ): Promise<{ token: string; user: UserProfile }> {
+    const token = dto?.token;
+    const name = typeof dto?.name === 'string' ? dto.name.trim() : '';
+    const password = dto?.password;
+    if (typeof token !== 'string' || token.length === 0) {
+      throw new BadRequestException('An invite token is required');
+    }
+    if (!name) {
+      throw new BadRequestException('Your name is required');
+    }
+    if (typeof password !== 'string' || password.length < 8) {
+      throw new BadRequestException('A password of at least 8 characters is required');
+    }
+
+    return this.knex.transaction(async (tx) => {
+      const inviteToken = await this.emailTokens.findUsable(
+        hashToken(token),
+        'INVITE',
+        tx,
+      );
+      if (!inviteToken) {
+        throw new UnauthorizedException('Invalid or expired invite');
+      }
+      if ((await this.emailTokens.markUsed(inviteToken.id, tx)) !== 1) {
+        throw new UnauthorizedException('Invalid or expired invite');
+      }
+
+      const found = await this.users.findById(inviteToken.user_id, tx);
+      if (!found) {
+        throw new UnauthorizedException('Invalid or expired invite');
+      }
+      const claimed = await this.users.update(
+        found.id,
+        {
+          name,
+          password_hash: await hashPassword(password),
+          email_verified_at: new Date(),
+          status: 'ACTIVE',
+        },
+        tx,
+      );
+
+      const sessionToken = generateOpaqueToken();
+      await this.sessions.create(
+        claimed.id,
+        hashToken(sessionToken),
+        new Date(Date.now() + SEVEN_DAYS_MS),
+        tx,
+      );
+
+      return { token: sessionToken, user: profile(claimed) };
     });
   }
 

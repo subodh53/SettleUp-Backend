@@ -48,6 +48,28 @@ export class UsersRepository {
     return row;
   }
 
+  async search(
+    query: string,
+    excludeUserId: string,
+    tx?: Knex.Transaction,
+  ): Promise<Array<Omit<UserRow, 'password_hash'>>> {
+    const trimmed = query.trim();
+    const base = this.db(tx)<Omit<UserRow, 'password_hash'>>('users')
+      .select('id', 'email', 'name', 'status', 'email_verified_at', 'created_at', 'updated_at')
+      .whereNot({ id: excludeUserId })
+      .orderBy('name')
+      .limit(20);
+
+    if (trimmed.includes('@')) {
+      return base.where({ email: trimmed.toLowerCase() });
+    }
+
+    const pattern = `%${trimmed.replace(/([%_\\])/g, '\\$1')}%`;
+    return base.where((builder) =>
+      builder.whereILike('email', pattern).orWhereILike('name', pattern),
+    );
+  }
+
   private db(tx?: Knex.Transaction): Knex {
     return tx ?? this.knex;
   }

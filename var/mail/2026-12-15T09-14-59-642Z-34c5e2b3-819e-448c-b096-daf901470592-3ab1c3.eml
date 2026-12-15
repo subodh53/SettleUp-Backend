@@ -1,0 +1,28 @@
+From: SettleUp <no-reply@settleup.local>
+To: "invited.1797326095249@example.com" <invited.1797326095249@example.com>
+Subject: Caller Person invited you to SettleUp
+Date: Tue, 15 Dec 2026 09:14:59 +0000
+Message-ID: <34c5e2b3-819e-448c-b096-daf901470592@settleup.local>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="=_a2n0JLsgWlcsLemsTSLgD8Ir"
+
+--=_a2n0JLsgWlcsLemsTSLgD8Ir
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Caller Person invited you to split expenses on SettleUp.
+
+Accept the invite and create your account (http://localhost:5173/accept-inv=
+ite?token=3DngwvPiqQKMinIZtZJZITJ8Xj0g6heGLpxRKwP6MrjPI)
+
+This link expires in 7 days.
+--=_a2n0JLsgWlcsLemsTSLgD8Ir
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>Caller Person invited you to split expenses on SettleUp.</p>
+        <p><a href=3D"http://localhost:5173/accept-invite?token=3DngwvPiqQK=
+MinIZtZJZITJ8Xj0g6heGLpxRKwP6MrjPI">Accept the invite and create your accou=
+nt</a></p>
+        <p>This link expires in 7 days.</p>
+--=_a2n0JLsgWlcsLemsTSLgD8Ir--

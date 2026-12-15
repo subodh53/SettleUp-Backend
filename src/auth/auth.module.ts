@@ -11,5 +11,6 @@ import { UsersRepository } from './users.repository.js';
   imports: [DatabaseModule, AuthMailModule],
   controllers: [AuthController],
   providers: [AuthService, UsersRepository, EmailTokensRepository, SessionsRepository],
+  exports: [AuthService],
 })
 export class AuthModule {}

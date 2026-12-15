@@ -2,27 +2,14 @@ import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common'
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service.js';
 import type {
+  AcceptInviteRequest,
   LoginRequest,
   RegisterRequest,
   VerifyEmailRequest,
 } from './dto.js';
+import { SESSION_COOKIE, sessionTokenFromRequest } from './session-cookie.js';
 
-const SESSION_COOKIE = 'sid';
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-
-function sessionToken(request: Request): string | undefined {
-  const header = request.headers.cookie;
-  if (!header) {
-    return undefined;
-  }
-  for (const part of header.split(';')) {
-    const [name, ...rest] = part.trim().split('=');
-    if (name === SESSION_COOKIE) {
-      return decodeURIComponent(rest.join('='));
-    }
-  }
-  return undefined;
-}
 
 function setSessionCookie(response: Response, token: string): void {
   response.cookie(SESSION_COOKIE, token, {
@@ -72,12 +59,22 @@ export class AuthController {
     @Req() request: Request,
     @Res({ passthrough: true }) response: Response,
   ): Promise<void> {
-    await this.auth.logout(sessionToken(request));
+    await this.auth.logout(sessionTokenFromRequest(request));
     response.clearCookie(SESSION_COOKIE, { path: '/' });
+  }
+
+  @Post('accept-invite')
+  async acceptInvite(
+    @Body() body: AcceptInviteRequest,
+    @Res({ passthrough: true }) response: Response,
+  ) {
+    const { token, user } = await this.auth.acceptInvite(body);
+    setSessionCookie(response, token);
+    return user;
   }
 
   @Get('me')
   async me(@Req() request: Request) {
-    return this.auth.me(sessionToken(request));
+    return this.auth.me(sessionTokenFromRequest(request));
   }
 }

@@ -13,6 +13,12 @@ export interface LoginRequest {
   password: string;
 }
 
+export interface AcceptInviteRequest {
+  token: string;
+  name: string;
+  password: string;
+}
+
 export interface UserProfile {
   id: string;
   email: string;
