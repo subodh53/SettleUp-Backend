@@ -1,0 +1,28 @@
+From: SettleUp <no-reply@settleup.local>
+To: "dave.1797335662935@example.com" <dave.1797335662935@example.com>
+Subject: Alice Tester invited you to SettleUp
+Date: Tue, 15 Dec 2026 11:54:33 +0000
+Message-ID: <f420b5ee-169b-4ed2-8c39-0985e9ece554@settleup.local>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="=_LGsxjKEbZByyytJYjajK388p"
+
+--=_LGsxjKEbZByyytJYjajK388p
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Alice Tester invited you to split expenses on SettleUp.
+
+Accept the invite and create your account (http://localhost:5173/accept-inv=
+ite?token=3DN8VgMr2dl0nOZkwNH53s46jaOJqoAoMfmLKLKMZtH_g)
+
+This link expires in 7 days.
+--=_LGsxjKEbZByyytJYjajK388p
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>Alice Tester invited you to split expenses on SettleUp.</p>
+        <p><a href=3D"http://localhost:5173/accept-invite?token=3DN8VgMr2dl=
+0nOZkwNH53s46jaOJqoAoMfmLKLKMZtH_g">Accept the invite and create your accou=
+nt</a></p>
+        <p>This link expires in 7 days.</p>
+--=_LGsxjKEbZByyytJYjajK388p--

@@ -1,0 +1,27 @@
+From: SettleUp <no-reply@settleup.local>
+To: "vedhesubodh@gmail.com" <vedhesubodh@gmail.com>
+Subject: Verify your SettleUp email
+Date: Tue, 15 Dec 2026 12:12:00 +0000
+Message-ID: <28182747-5b28-44b0-b975-8173572e7c59@settleup.local>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="=_4E-04C2oSf3qzUDzmGB8iedD"
+
+--=_4E-04C2oSf3qzUDzmGB8iedD
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Welcome to SettleUp.
+
+Verify your email (http://localhost:5173/verify-email?token=3DwQ9VAQHe4SsDv=
+6DZNRyJGQixMGbEQfCgLLBSst2QJOs)
+
+This link expires in 7 days.
+--=_4E-04C2oSf3qzUDzmGB8iedD
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<p>Welcome to SettleUp.</p>
+        <p><a href=3D"http://localhost:5173/verify-email?token=3DwQ9VAQHe4S=
+sDv6DZNRyJGQixMGbEQfCgLLBSst2QJOs">Verify your email</a></p>
+        <p>This link expires in 7 days.</p>
+--=_4E-04C2oSf3qzUDzmGB8iedD--
