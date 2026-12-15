@@ -57,11 +57,12 @@ describe('AuthService', () => {
     (users.findByEmail as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
     (users.create as ReturnType<typeof vi.fn>).mockResolvedValue(invitedUser);
 
-    await service.register({ email: 'ANA@Example.com', password: 'password123' });
+    await service.register({ email: 'ANA@Example.com', password: 'password123', name: '  Ana  ' });
 
     expect(users.create).toHaveBeenCalledWith(
       expect.objectContaining({
         email: 'ana@example.com',
+        name: 'Ana',
         passwordHash: expect.stringMatching(/^\$argon2id\$/),
       }),
       expect.anything(),
@@ -74,6 +75,21 @@ describe('AuthService', () => {
       expect.anything(),
     );
     expect(mail.sendVerifyEmail).toHaveBeenCalledWith('ana@example.com', expect.any(String));
+  });
+
+  it('rejects registration with a missing or blank name', async () => {
+    const { users, service } = setup();
+    await expect(
+      service.register({ email: 'ana@example.com', password: 'password123', name: '' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.register({ email: 'ana@example.com', password: 'password123', name: '   ' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      // @ts-expect-error missing name at runtime
+      service.register({ email: 'ana@example.com', password: 'password123' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(users.create).not.toHaveBeenCalled();
   });
 
   it('fills an existing INVITED row instead of creating a duplicate', async () => {
@@ -216,7 +232,7 @@ describe('AuthService', () => {
 
     const result = await service.acceptInvite({
       token: 'invite-token',
-      name: 'Ben',
+      name: '  Ben  ',
       password: 'password123',
     });
 
@@ -249,5 +265,12 @@ describe('AuthService', () => {
     await expect(
       service.acceptInvite({ token: 'unknown', name: 'Ben', password: 'password123' }),
     ).rejects.toBeInstanceOf(UnauthorizedException);
+    await expect(
+      service.acceptInvite({ token: 't', name: '   ', password: 'password123' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      // @ts-expect-error missing name at runtime
+      service.acceptInvite({ token: 't', password: 'password123' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
   });
 });

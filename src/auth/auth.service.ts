@@ -48,7 +48,11 @@ export class AuthService {
 
   async register(dto: RegisterRequest): Promise<void> {
     const email = typeof dto?.email === 'string' ? dto.email.trim().toLowerCase() : '';
+    const name = typeof dto?.name === 'string' ? dto.name.trim() : '';
     const password = dto?.password;
+    if (!name) {
+      throw new BadRequestException('Your name is required');
+    }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
       throw new BadRequestException('A valid email is required');
     }
@@ -65,15 +69,15 @@ export class AuthService {
         if (!existing.password_hash) {
           patch.password_hash = await hashPassword(password);
         }
-        if (dto.name && !existing.name) {
-          patch.name = dto.name;
+        if (!existing.name) {
+          patch.name = name;
         }
         user = Object.keys(patch).length
           ? await this.users.update(existing.id, patch, tx)
           : existing;
       } else {
         user = await this.users.create(
-          { email, name: dto.name ?? null, passwordHash: await hashPassword(password) },
+          { email, name, passwordHash: await hashPassword(password) },
           tx,
         );
       }
