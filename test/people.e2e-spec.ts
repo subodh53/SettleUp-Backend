@@ -1,5 +1,4 @@
-import { readdir, readFile, stat } from 'node:fs/promises';
-import path from 'node:path';
+import { MailTransport, InMemoryMailTransport } from '@nestjs/mail';
 import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication } from '@nestjs/common';
 import type { Knex } from 'knex';
@@ -15,31 +14,15 @@ const searchableEmail = `searchable.${stamp}@example.com`;
 const invitedEmail = `invited.${stamp}@example.com`;
 const password = 'password123';
 
-async function readLatestInviteToken(): Promise<string> {
-  const directory = path.resolve(process.cwd(), 'var/mail');
-  const files = await readdir(directory);
-  const candidates = await Promise.all(
-    files
-      .filter((file) => file.endsWith('.eml'))
-      .map(async (file) => {
-        const fullPath = path.join(directory, file);
-        return { fullPath, modified: (await stat(fullPath)).mtimeMs };
-      }),
-  );
-  candidates.sort((a, b) => b.modified - a.modified);
+const mailbox = new InMemoryMailTransport();
 
-  for (const { fullPath } of candidates) {
-    const decoded = (await readFile(fullPath, 'utf8'))
-      .replace(/=\r?\n/g, '')
-      .replace(/=([0-9A-Fa-f]{2})/g, (_match, hex: string) =>
-        String.fromCharCode(Number.parseInt(hex, 16)),
-      );
-    const match = decoded.match(/accept-invite\?token=([^)\s"]+)/);
-    if (match) {
-      return match[1];
-    }
+function readLatestInviteToken(): string {
+  const mail = mailbox.assertSent({ to: invitedEmail });
+  const token = mail.link('/accept-invite').searchParams.get('token');
+  if (!token) {
+    throw new Error('No invite token in the captured email');
   }
-  throw new Error('No invite email found in var/mail');
+  return token;
 }
 
 describe('People and invitations (e2e)', () => {
@@ -51,7 +34,10 @@ describe('People and invitations (e2e)', () => {
   beforeAll(async () => {
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(MailTransport)
+      .useValue(mailbox)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     await app.init();
@@ -142,7 +128,7 @@ describe('People and invitations (e2e)', () => {
       .first();
     expect(membership).toBeDefined();
 
-    const token = await readLatestInviteToken();
+    const token = readLatestInviteToken();
     const accepted = await agent
       .post('/auth/accept-invite')
       .send({ token, name: 'Invited Person', password: 'password123' })

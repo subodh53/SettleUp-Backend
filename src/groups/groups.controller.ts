@@ -5,6 +5,7 @@ import {
   Get,
   HttpCode,
   Param,
+  Patch,
   Post,
   UseGuards,
 } from '@nestjs/common';
@@ -15,6 +16,7 @@ import {
   GroupsService,
   type AddMemberRequest,
   type CreateGroupRequest,
+  type RenameGroupRequest,
 } from './groups.service.js';
 import { BalancesService } from './balances.service.js';
 
@@ -39,6 +41,15 @@ export class GroupsController {
   @Get(':id')
   detail(@CurrentUser() user: UserProfile, @Param('id') id: string) {
     return this.groups.detail(user, id);
+  }
+
+  @Patch(':id')
+  rename(
+    @CurrentUser() user: UserProfile,
+    @Param('id') id: string,
+    @Body() body: RenameGroupRequest,
+  ) {
+    return this.groups.rename(user, id, body);
   }
 
   @Get(':id/balances')

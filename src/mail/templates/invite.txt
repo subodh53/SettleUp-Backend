@@ -1,0 +1,12 @@
+You're invited to SettleUp
+{{#if inviterName}}
+{{inviterName}} invited you to split expenses on SettleUp. Accept the invite
+to create your account — shared costs, exact cents, one balance to settle.
+{{else}}
+You've been invited to split expenses on SettleUp. Accept the invite to
+create your account — shared costs, exact cents, one balance to settle.
+{{/if}}
+Accept invite: {{link}}
+
+This link expires in 7 days. If you weren't expecting this invitation, you
+can safely ignore this email.

@@ -1,0 +1,9 @@
+Verify your email
+
+Welcome to SettleUp. Confirm this is your email address to finish creating
+your account — then record who paid, see who owes whom, and settle up.
+
+Verify your email: {{link}}
+
+This link expires in 7 days. If you didn't create a SettleUp account, you
+can safely ignore this email.

@@ -491,3 +491,101 @@ describe('GroupsService.removeMember', () => {
     expect(groups.leaveMembership).not.toHaveBeenCalled();
   });
 });
+
+describe('GroupsService.rename', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mockDetail(groups: ReturnType<typeof setup>['groups']) {
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({ name: 'Oslo Trip 2026' }),
+    );
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    (groups.listMembers as ReturnType<typeof vi.fn>).mockResolvedValue([
+      memberRow('z-caller', 'ana@example.com', 'Ana Lee'),
+    ]);
+  }
+
+  it('renames with trimming and records GROUP_RENAMED activity', async () => {
+    const { groups, activity, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(groupRow())
+      .mockResolvedValue(groupRow({ name: 'Oslo Trip 2026' }));
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    (groups.updateGroup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({ name: 'Oslo Trip 2026' }),
+    );
+    (groups.listMembers as ReturnType<typeof vi.fn>).mockResolvedValue([
+      memberRow('z-caller', 'ana@example.com', 'Ana Lee'),
+    ]);
+
+    const result = await service.rename(caller, 'group-1', { name: '  Oslo Trip 2026  ' });
+
+    expect(groups.updateGroup).toHaveBeenCalledWith(
+      'group-1',
+      { name: 'Oslo Trip 2026' },
+      expect.anything(),
+    );
+    expect(activity.record).toHaveBeenCalledWith(expect.anything(), {
+      actorUserId: 'z-caller',
+      action: 'GROUP_RENAMED',
+      groupId: 'group-1',
+      metadata: { previousName: 'Trip to Oslo', name: 'Oslo Trip 2026' },
+    });
+    expect(result.name).toBe('Oslo Trip 2026');
+  });
+
+  it('rejects a blank name with 400', async () => {
+    const { groups, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(groupRow());
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
+    await expect(service.rename(caller, 'group-1', { name: '   ' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(service.rename(caller, 'group-1', {})).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    expect(groups.updateGroup).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-member with 403 and a missing group with 404', async () => {
+    const { groups, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(groupRow());
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+
+    await expect(
+      service.rename(caller, 'group-1', { name: 'New Name' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    await expect(
+      service.rename(caller, 'missing', { name: 'New Name' }),
+    ).rejects.toBeInstanceOf(NotFoundException);
+  });
+
+  it('rejects renaming an archived group', async () => {
+    const { groups, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({ archived_at: new Date() }),
+    );
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
+    await expect(
+      service.rename(caller, 'group-1', { name: 'New Name' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(groups.updateGroup).not.toHaveBeenCalled();
+  });
+
+  it('is a no-op without activity when the name is unchanged', async () => {
+    const { groups, activity, service } = setup();
+    mockDetail(groups);
+
+    const result = await service.rename(caller, 'group-1', { name: 'Oslo Trip 2026' });
+
+    expect(result.name).toBe('Oslo Trip 2026');
+    expect(groups.updateGroup).not.toHaveBeenCalled();
+    expect(activity.record).not.toHaveBeenCalled();
+  });
+});

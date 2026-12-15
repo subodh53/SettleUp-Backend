@@ -1,14 +1,83 @@
+import { join } from 'node:path';
 import { Module } from '@nestjs/common';
-import { FileMailTransport, MailModule } from '@nestjs/mail';
+import {
+  FileTemplateEngine,
+  InMemoryMailTransport,
+  MailModule,
+  SmtpTransport,
+} from '@nestjs/mail';
+import type { MailModuleOptions } from '@nestjs/mail';
 import { AuthMailService } from './auth-mail.service.js';
 
-@Module({
-  imports: [
-    MailModule.forRoot({
-      transport: new FileMailTransport({ directory: 'var/mail' }),
-      from: process.env.MAIL_FROM ?? 'SettleUp <no-reply@settleup.local>',
+type MailEnv = Record<string, string | undefined>;
+
+/**
+ * Real mail goes over SMTP. Configure either:
+ * - `MAIL_URL` (e.g. Resend: `smtp://resend:<api-key>@smtp.resend.com:587`), or
+ * - `SMTP_HOST` (+ optional `SMTP_PORT`/`SMTP_USER`/`SMTP_PASS`, e.g. a local
+ *   Mailpit from docker-compose.yml).
+ * Tests capture mail in memory instead of delivering it.
+ */
+export function resolveMailOptions(
+  env: MailEnv = process.env,
+): Pick<MailModuleOptions, 'transport' | 'from' | 'templates'> {
+  const templates = new FileTemplateEngine({
+    dir: join(import.meta.dirname, 'templates'),
+    layout: 'layout',
+    // Re-read template files on each send in development so edits apply
+    // without restarting the server.
+    cache: env.NODE_ENV !== 'development',
+  });
+  const from = env.MAIL_FROM?.trim();
+  if (env.NODE_ENV === 'test') {
+    return {
+      transport: new InMemoryMailTransport(),
+      templates,
+      from: from || 'SettleUp <no-reply@settleup.local>',
+    };
+  }
+  if (!from) {
+    throw new Error(
+      'MAIL_FROM must be set (e.g. "SettleUp <no-reply@your-domain.com>")',
+    );
+  }
+  const mailUrl = env.MAIL_URL?.trim();
+  if (mailUrl) {
+    if (!mailUrl.startsWith('smtp://') && !mailUrl.startsWith('smtps://')) {
+      throw new Error(
+        'MAIL_URL must start with smtp:// or smtps:// ' +
+          '(e.g. smtp://resend:<api-key>@smtp.resend.com:587)',
+      );
+    }
+    return { transport: new SmtpTransport({ url: mailUrl }), templates, from };
+  }
+  const host = env.SMTP_HOST?.trim();
+  if (!host) {
+    throw new Error(
+      'Mail is not configured: set MAIL_URL (e.g. smtp://resend:<api-key>@smtp.resend.com:587) or SMTP_HOST',
+    );
+  }
+  const portText = env.SMTP_PORT?.trim();
+  const port = portText ? Number.parseInt(portText, 10) : undefined;
+  if (portText && (port === undefined || Number.isNaN(port))) {
+    throw new Error(`SMTP_PORT must be a number, got "${portText}"`);
+  }
+  const user = env.SMTP_USER?.trim();
+  return {
+    transport: new SmtpTransport({
+      host,
+      ...(port !== undefined ? { port } : {}),
+      ...(user ? { auth: { user, pass: env.SMTP_PASS ?? '' } } : {}),
     }),
-  ],
+    templates,
+    from,
+  };
+}
+
+@Module({
+  // forRootAsync (not forRoot) so env vars are read when Nest instantiates
+  // providers — after the database config has loaded backend/.env.
+  imports: [MailModule.forRootAsync({ useFactory: () => resolveMailOptions() })],
   providers: [AuthMailService],
   exports: [AuthMailService],
 })

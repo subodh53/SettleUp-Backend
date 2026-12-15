@@ -24,6 +24,10 @@ export interface AddMemberRequest {
   name?: string;
 }
 
+export interface RenameGroupRequest {
+  name?: string;
+}
+
 export interface GroupSummary {
   id: string;
   type: string;
@@ -255,6 +259,41 @@ export class GroupsService {
         });
       }
     });
+  }
+
+  async rename(
+    caller: UserProfile,
+    groupId: string,
+    dto: RenameGroupRequest,
+  ): Promise<GroupDetail> {
+    const group = await this.groups.findById(groupId);
+    if (!group) {
+      throw new NotFoundException('Group not found');
+    }
+    if (!(await this.groups.isActiveMember(groupId, caller.id))) {
+      throw new ForbiddenException('You are not a member of this group');
+    }
+    if (group.archived_at !== null) {
+      throw new BadRequestException('This group is archived and cannot be renamed');
+    }
+    const name = typeof dto?.name === 'string' ? dto.name.trim() : '';
+    if (!name) {
+      throw new BadRequestException('A group name is required');
+    }
+    if (name === group.name) {
+      return this.detail(caller, groupId);
+    }
+    const previousName = group.name;
+    await this.knex.transaction(async (tx) => {
+      await this.groups.updateGroup(groupId, { name }, tx);
+      await this.activity.record(tx, {
+        actorUserId: caller.id,
+        action: 'GROUP_RENAMED',
+        groupId,
+        metadata: { previousName, name },
+      });
+    });
+    return this.detail(caller, groupId);
   }
 
   async detail(caller: UserProfile, groupId: string): Promise<GroupDetail> {
