@@ -1,5 +1,18 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Knex } from 'knex';
+
+// Resolve migration/seed folders relative to this config file's own
+// location (src/database in dev, dist/database after `nest build`), so
+// `knex --knexfile dist/database/knex.config.js migrate:latest` works
+// regardless of the working directory it is invoked from.
+const migrationsDirectory = join(import.meta.dirname, 'migrations');
+const seedsDirectory = join(import.meta.dirname, 'seeds');
+// Source tree runs .ts files; the compiled dist tree runs .js files (and
+// also contains .d.ts declarations Knex must not try to load as code).
+const loadExtensions = existsSync(join(seedsDirectory, 'categories.seed.js'))
+  ? ['.js']
+  : ['.ts'];
 
 function loadEnv(): void {
   try {
@@ -32,8 +45,8 @@ const configs: Record<string, Knex.Config> = {
       'DATABASE_URL',
       'postgres://settleup:settleup@localhost:5432/settleup',
     ),
-    migrations: { directory: './src/database/migrations' },
-    seeds: { directory: './src/database/seeds' },
+    migrations: { directory: migrationsDirectory, loadExtensions },
+    seeds: { directory: seedsDirectory, loadExtensions },
   },
   test: {
     client: 'pg',
@@ -41,15 +54,15 @@ const configs: Record<string, Knex.Config> = {
       'TEST_DATABASE_URL',
       'postgres://settleup:settleup@localhost:5433/settleup_test',
     ),
-    migrations: { directory: './src/database/migrations' },
-    seeds: { directory: './src/database/seeds' },
+    migrations: { directory: migrationsDirectory, loadExtensions },
+    seeds: { directory: seedsDirectory, loadExtensions },
   },
   get production() {
     return {
       client: 'pg' as const,
       connection: connectionUrl('DATABASE_URL'),
-      migrations: { directory: './dist/database/migrations' },
-      seeds: { directory: './dist/database/seeds' },
+      migrations: { directory: migrationsDirectory, loadExtensions },
+      seeds: { directory: seedsDirectory, loadExtensions },
     };
   },
 };
