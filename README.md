@@ -1,252 +1,273 @@
 # SettleUp Backend
 
-NestJS 12 (ESM) API for SettleUp v1 expense splitting: session auth, groups
-(including reusable 1:1 `DIRECT` splits), categories, expenses, settlements,
-activity feed, and per-user analytics. Data is stored in PostgreSQL via Knex;
-money is integer cents and balances are always derived, never stored.
+The API service for **SettleUp** — a ledger-style app for splitting shared
+expenses. Record who paid and what each person consumed, see who owes whom as
+a single net balance per group, and settle up in exact integer cents.
 
-## Prerequisites
+**Live frontend:** https://settleup.svxtech.in · **This API in production:**
+deployed on Render (see [Deployment](#deployment))
 
-- Node.js 24 (the developed/tested version; `package.json` declares
-  `@types/node ^24` and no `engines` field) and npm.
-- PostgreSQL 16 locally, **or** Docker with `docker-compose.yml` (below).
-- There is **no root `package.json`**: this repo has independent `backend/`
-  and `frontend/` apps. Run every command in this README inside `backend/`
-  (unless a step says otherwise).
+> This backend is one half of SettleUp. The frontend lives in the separate
+> `SettleUp-Frontend` repository; there is no root `package.json` or
+> workspace — run every command in this README from inside `backend/`.
+
+## Features
+
+- **Session auth** — register with email verification, login/logout, invite
+  acceptance; passwords hashed with argon2id, sessions are opaque tokens
+  stored only as hashes in an `httpOnly` cookie.
+- **Groups & members** — named groups, reusable one-to-one `DIRECT` splits,
+  member add/remove, group rename, archival when a group drops below two
+  active members.
+- **Expenses** — `EQUAL` and `EXACT` splits in integer cents, categories,
+  edit/delete with activity tracking.
+- **Balances, always derived** — net balances are computed on read from
+  expenses, splits, and settlements; never stored, so they can’t drift.
+- **Settlements** — deterministic debt simplification (preview, then execute;
+  settling locks the covered expenses).
+- **People search & invitations** — throttled user search by name/email,
+  email invitations that create shadow users who claim the account on accept.
+- **Activity feed & analytics** — transaction-scoped audit events per group
+  and globally; per-user spend analytics by category or month.
+- **Transactional email** — branded HTML + plain-text templates for
+  verification and invitations, delivered over Resend’s HTTPS API or SMTP.
+
+## Tech stack
+
+| Layer | Choice |
+| --- | --- |
+| Runtime | Node.js 24, ESM (`"type": "module"`) |
+| Framework | NestJS 12 (`@nestjs/platform-express`) |
+| Database | PostgreSQL 16 via Knex 3 + `pg` |
+| Auth | Argon2id passwords, opaque hashed session/email tokens |
+| Mail | `@nestjs/mail` — Resend API / SMTP transports, file templates |
+| Validation | Standard Schema–compatible pipes available; services also validate defensively (trimmed names, amounts, membership) |
+| Tests | Vitest (unit, co-located) + Vitest/supertest (e2e) |
+| Lint/format | Oxlint (type-aware) + Prettier |
+| API docs | OpenAPI via `@nestjs/swagger` (disabled in production by default) |
 
 ## Quick start
+
+### Prerequisites
+
+- Node.js 24 and npm
+- PostgreSQL 16 locally, **or** Docker (`docker-compose.yml` provides dev
+  and test databases plus a Mailpit mail catcher)
+
+### 1. Configure environment
 
 ```bash
 cp .env.example .env   # PowerShell: Copy-Item .env.example .env
 ```
 
-Edit `.env` (never commit it) so at least `DATABASE_URL`, `TEST_DATABASE_URL`,
-`PORT`, `APP_CURRENCY`, `APP_URL`, and `MAIL_FROM` match your setup — see
-[Environment variables](#environment-variables). The shipped example URLs
-assume Postgres on `localhost:5432` (dev) and `localhost:5433` (test) with
-user/password/db `settleup`/`settleup`/`settleup` and `settleup_test`.
+Edit `.env` (never commit it) — at minimum `DATABASE_URL`, `APP_URL`, and
+mail settings (see [Environment variables](#environment-variables)). The
+example defaults assume Postgres on `localhost:5432` (dev) and
+`localhost:5433` (test), user/password/db `settleup`.
+
+### 2. Install, migrate, seed, run
 
 ```bash
 npm install
-npm run migrate:latest   # dev database; creates all tables
-npm run seed:run         # seeds the 10 default categories (food, groceries, ...)
+npm run migrate:latest   # creates all tables
+npm run seed:run         # seeds the 10 default categories
 npm run start:dev        # watch mode on PORT (default 3000)
 ```
 
-Verify the scaffold root route still responds (domain routes are added by
-feature modules, see [API surface](#api-surface)):
-
 ```bash
 curl http://localhost:3000/
-# Hello World!
+# Hello World!  (scaffold root route; domain routes are under /auth, /groups, …)
 ```
 
-Generate the OpenAPI document (builds first, then runs
-`scripts/generate-openapi.mjs`, which boots the built app with
-`NO_LISTEN=1` and calls `SwaggerModule.createDocument`):
+### Local services with Docker
 
 ```bash
-npm run openapi:generate
-# writes ../frontend/src/api/generated/openapi.json
+docker compose up -d     # postgres :5432, postgres_test :5433, mailpit :1025/:8025
 ```
-
-The frontend then regenerates its typed client from that file with its own
-`generate:api` script (`(cd ../frontend && npm run generate:api)`).
 
 ## Scripts
 
-All scripts are from `backend/package.json`. Run them from `backend/`.
-
 | Script | What it does |
 | --- | --- |
-| `npm run build` | `nest build` → `dist/` |
-| `npm start` | `nest start` (single run) |
+| `npm run build` | `nest build` → `dist/` (copies mail templates as assets) |
 | `npm run start:dev` | `nest start --watch` |
-| `npm run start:debug` | `nest start --debug --watch` |
 | `npm run start:prod` | `node dist/main` |
-| `npm run deploy` | `nest deploy` |
-| `npm run migrate:latest` | `knex migrate:latest` (dev env by default) |
-| `npm run migrate:rollback` | `knex migrate:rollback` |
-| `npm run seed:run` | `knex seed:run` (categories seed) |
-| `npm run openapi:generate` | `npm run build && node scripts/generate-openapi.mjs`; writes `../frontend/src/api/generated/openapi.json` |
-| `npm test` | Vitest unit tests: `vitest run` over co-located `*.spec.ts` in `src/` |
-| `npm run test:watch` / `test:cov` / `test:debug` | Vitest watch / coverage / `--inspect-brk --no-file-parallelism` variants |
-| `npm run test:e2e` | Vitest e2e: `--config ./vitest.config.e2e.ts` over `test/*.e2e-spec.ts` (supertest against `AppModule`, needs the test DB — see [Testing](#testing)) |
+| `npm run migrate:latest` / `migrate:rollback` | Knex migrations for the selected environment |
+| `npm run seed:run` | Seed default categories (idempotent) |
+| `npm run db:clear` | Truncate every table except `categories` (and Knex bookkeeping); `--dry-run`, `--env=`, `--force` for production — see `scripts/clear-database.mjs` |
+| `npm test` | Unit tests — Vitest over co-located `src/**/*.spec.ts` (no DB needed) |
+| `npm run test:e2e` | E2E tests — boots `AppModule` against the test DB |
 | `npm run lint` | `oxlint --type-aware src/ test/` |
-| `npm run format` | Prettier `--write` on `src/**/*.ts` and `test/**/*.ts` only |
+| `npm run format` | Prettier on `src/` and `test/` |
+| `npm run openapi:generate` | Build + write `../frontend/src/api/generated/openapi.json` |
 
 > **Lint note (Windows):** on some machines Application Control blocks
-> `tsgolint.exe`, so `--type-aware` lint fails to start. The fallback is
-> plain oxlint without type-awareness: `npx oxlint src/ test/`.
+> `tsgolint.exe`, so `--type-aware` lint fails to start. Fallback:
+> `npx oxlint src/ test/`.
 
 ## Environment variables
 
-From `backend/.env.example` (copy it to `.env`; never commit `.env`).
+From `backend/.env.example` (copy to `.env`; never commit real secrets):
 
 | Variable | Purpose |
 | --- | --- |
-| `DATABASE_URL` | Dev/production Postgres URL (dev default in `knex.config.ts`: `postgres://settleup:settleup@localhost:5432/settleup`) |
-| `TEST_DATABASE_URL` | Test Postgres URL for e2e (default: `postgres://settleup:settleup@localhost:5433/settleup_test`) |
-| `PORT` | HTTP listen port; `src/main.ts` uses `process.env.PORT ?? 3000` |
-| `APP_CURRENCY` | Example sets `USD`. Declared in `.env.example` but **not read anywhere in `src/` yet** |
-| `APP_URL` | Base URL used in email links (`APP_URL` or `http://localhost:5173` in `src/mail/auth-mail.service.ts`); e.g. verify/invite links point at the frontend |
-| `OBSERVE_APP_KEY` / `OBSERVE_APP_SECRET` | NestJS Observe telemetry key pair. Run `npx @nestjs/observe link` to populate them locally. Until `OBSERVE_APP_KEY` is set the app is unlinked and sends no telemetry |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` | Placeholders for the Mailpit SMTP server in `docker-compose.yml` (host `localhost`, port `1025`). **Not read by the current code** — mail uses the file transport (see [Email](#email)) |
-| `MAIL_FROM` | Sender identity passed to `@nestjs/mail` (default `SettleUp <no-reply@settleup.local>`) |
+| `DATABASE_URL` | Dev/production Postgres URL (required in production; dev falls back to `postgres://settleup:settleup@localhost:5432/settleup`) |
+| `TEST_DATABASE_URL` | Test Postgres URL for e2e (default `…@localhost:5433/settleup_test`) |
+| `PORT` | HTTP listen port (default 3000; typically set by the host) |
+| `NODE_ENV` | `development` \| `test` \| `production` — selects Knex config, `Secure` cookie flag, and mail test-capture |
+| `APP_URL` | Frontend base URL used in email links (default `http://localhost:5173`) |
+| `RESEND_API_KEY` | Resend API key — preferred mail path (HTTPS API, works where SMTP ports are blocked) |
+| `MAIL_URL` | SMTP URL fallback, e.g. `smtp://resend:<api-key>@smtp.resend.com:587` |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` | Direct SMTP settings fallback (e.g. local Mailpit) |
+| `MAIL_FROM` | Sender, e.g. `SettleUp <no-reply@your-domain.com>` — must be on a provider-verified domain |
+| `OBSERVE_APP_KEY` / `OBSERVE_APP_SECRET` | NestJS Observe telemetry pair (`npx @nestjs/observe link`); the app is unlinked and silent until set |
+| `SWAGGER_ENABLED` | Force-enable API docs in production (`1`); docs are on by default outside production |
 
-`NODE_ENV` is not in `.env.example` but selects the Knex config
-(`development` / `test` / `production` in `src/database/knex.config.ts`) and
-turns on the `Secure` cookie flag in production.
-
-## Local services (Docker Compose)
-
-`docker-compose.yml` defines three services:
-
-| Service | Image | Ports | Notes |
-| --- | --- | --- | --- |
-| `postgres` | `postgres:16-alpine` | `5432:5432` | Dev DB `settleup`, user/password `settleup`/`settleup` |
-| `postgres_test` | `postgres:16-alpine` | `5433:5432` | Test DB `settleup_test`, same credentials |
-| `mailpit` | `axllent/mailpit:latest` | `1025` (SMTP), `8025` (UI) | Available, but the app does not send SMTP yet |
-
-```bash
-docker compose up -d
-```
-
-Docker may be unavailable on your machine. A locally installed Postgres works
-the same way — just point `DATABASE_URL` / `TEST_DATABASE_URL` at it (dev and
-test databases on whatever ports you run them).
+Mail transport precedence (`src/mail/mail.module.ts`): **test** → in-memory
+capture; **`RESEND_API_KEY`** → Resend HTTPS API; **`MAIL_URL`** → SMTP;
+**`SMTP_HOST…`** → SMTP. Outside tests, missing `MAIL_FROM`/mail config
+fails fast at startup with an explanatory error.
 
 ## Architecture
 
-Feature modules under `src/` (wired together in `src/app.module.ts`, which
-also registers `ObserveModule` and a global `@nestjs/throttler` guard —
-120 requests/60s by default):
+```
+Browser ──HTTPS──▶ Netlify (frontend + /api proxy) ──▶ Render (this API) ──▶ Neon Postgres
+                                                              │
+                                                              └─HTTPS─▶ Resend API (mail)
+```
+
+Feature modules under `src/`, wired in `src/app.module.ts` (plus a global
+throttler guard, 120 req/60s):
 
 | Module | Responsibility |
 | --- | --- |
-| `database` | Knex instance provided under the `KNEX` token (`src/database/database.tokens.ts`), resolved per `NODE_ENV`; owns shutdown disposal, migrations, seeds |
-| `auth` | Register/verify-email/login/logout/me/accept-invite, session cookies, `AuthGuard`/`CurrentUser`, argon2id password hashing, opaque-token hashing |
-| `users` | `GET /users/search` (throttled to 30/min) |
-| `invitations` | `POST /invitations`: invite by email, optionally into a group; creates the invited user/token and mails the link |
-| `groups` | Group CRUD, membership add/remove, derived balances; `DIRECT` creation reuses an existing active 1:1 group (see below) |
+| `database` | Knex instance under the `KNEX` token (`database.tokens.ts`); per-`NODE_ENV` config in `knex.config.ts`; migrations + seeds |
+| `auth` | Register/verify/login/logout/me/accept-invite, session cookies, `AuthGuard`/`CurrentUser`, argon2id, token hashing |
+| `users` | `GET /users/search` (throttled 30/min; `@` queries are exact-email matches) |
+| `invitations` | `POST /invitations` — invite by email (optionally into a group); creates shadow user + token, mails the link |
+| `groups` | Group create/detail/rename, membership, `DIRECT` reuse, archival; balances via `balances.service.ts` |
 | `categories` | `GET /categories` (seeded list) |
-| `expenses` | Expense create/list/update/delete with `EQUAL`/`EXACT` splits (`src/expenses/split.ts`) |
-| `settlements` | Settlement preview (deterministic simplification) and execute (recorded transfers) |
-| `analytics` | `GET /analytics/me`: caller's consumed spend grouped by category or month |
-| `activity` | Transaction-scoped activity-event recording plus group/global feeds |
-| `mail` | `AuthMailService` (verify + invite emails) over `@nestjs/mail` file transport |
+| `expenses` | Expense CRUD with `EQUAL`/`EXACT` splits (`split.ts`) |
+| `settlements` | Debt-simplification preview + execution; covered expenses lock |
+| `analytics` | `GET /analytics/me` — caller’s consumed spend by category/month |
+| `activity` | Transaction-scoped event recording + group/global feeds |
+| `mail` | `AuthMailService` (verify/invite) over `@nestjs/mail` with file templates (`src/mail/templates/`, shared `layout`) |
 
-Key patterns to know before changing code:
+Key patterns:
 
-- **Repositories over a `KNEX` token.** Services inject `@Inject(KNEX)`
-  (`Knex` instance) and pass transactions explicitly; repositories in
-  `src/database/rows.ts`-typed rows. All row interfaces (users, sessions,
-  groups, expenses, settlements, activity, …) live in `src/database/rows.ts`.
-- **Migrations** run through the root `knexfile.ts`, which re-exports
-  `src/database/knex.config.ts`. That config hand-loads `.env`, defines
-  `development`/`test`/`production` environments, and points migration/seed
-  directories at `src/database/migrations` + `src/database/seeds`
-  (`dist/...` in production).
-- **Money is integer cents.** Amount columns are Postgres `bigint`; `pg`
-  returns them as strings (typed `string` in `rows.ts`), repositories
-  convert with `Number(...)` at the boundary, and domain code treats amounts
-  as safe-integer `number`s (`validateTotalAmountCents` caps at
-  `1_000_000_000_000`). There is no JS `BigInt` arithmetic in `src/`.
-- **Sessions are opaque cookies.** `sid` cookie is `httpOnly`,
-  `SameSite=Lax`, `Secure` only in production, 7-day `maxAge`
-  (`src/auth/auth.controller.ts`). Only SHA-256 hashes of tokens are stored
-  (`src/auth/crypto.ts`); passwords use **argon2id**.
-- **Activity is transaction-scoped.** Mutating services call
-  `ActivityService.record(tx, …)` inside the same Knex transaction as the
-  change, so events and data commit or roll back together.
-- **DIRECT reuse is lock-guarded.** Creating a 1:1 split sorts the two user
-  ids into a `direct_key`, takes `pg_advisory_xact_lock` on it
-  (`src/groups/groups.repository.ts`), and returns the existing active
-  `DIRECT` group if one exists instead of duplicating it.
-- **Settlement simplification is deterministic.** `simplifyDebts`
-  (`src/settlements/simplify.ts`) sorts creditors/debtors by amount, then by
-  user id, so identical balances always produce identical transfers.
-- **ESM rules.** `"type": "module"`: relative imports must end in `.js`,
-  `__dirname` does not exist (use `import.meta.dirname`), and tests use
-  Vitest globals with `vi.fn()` mocks, not Jest.
+- **Money is integer cents.** Amounts are Postgres `bigint` (`pg` returns
+  strings; repositories convert at the boundary with `Number(...)`). No
+  floating-point money anywhere; totals are capped at `1_000_000_000_000`.
+- **Balances are derived, never stored** — recomputed from expenses/splits/
+  settlements on every read.
+- **Sessions are opaque cookies** — `sid`, `httpOnly`, `SameSite=Lax`,
+  `Secure` in production, 7-day `maxAge`. Only SHA-256 hashes of session and
+  email-verification/invite tokens are stored.
+- **Activity is transaction-scoped** — `ActivityService.record(tx, …)` runs
+  in the same Knex transaction as the mutation.
+- **DIRECT reuse is lock-guarded** — a canonical sorted `direct_key` plus
+  `pg_advisory_xact_lock` guarantees exactly one active 1:1 group per pair.
+- **Settlement simplification is deterministic** — creditors/debtors sorted
+  by amount then user id, so identical balances yield identical transfers.
+- **ESM rules** — relative imports end in `.js`; use `import.meta.dirname`
+  (no `__dirname`); tests use Vitest (`vi.fn()`, globals), not Jest.
 
 ## API surface
 
-Summary only — the authoritative contract is the generated OpenAPI document
-(`../frontend/src/api/generated/openapi.json`). Money fields are integer
-cents (`amountCents`, `netCents`, …); balances are computed on read from
-expenses, splits, and settlements, never stored. All routes except `auth`
-register/verify/login/accept-invite require the session cookie
-(`AuthGuard`).
+Authoritative contract: the OpenAPI document at
+`frontend/src/api/generated/openapi.json` (regenerate with
+`npm run openapi:generate`, then `npm run generate:api` in the frontend).
+All routes except register/verify/login/accept-invite require the session
+cookie; money fields are integer cents.
 
-- **Auth** (`src/auth/auth.controller.ts`): `POST /auth/register`,
-  `POST /auth/verify-email`, `POST /auth/login`, `POST /auth/logout` (204),
-  `POST /auth/accept-invite`, `GET /auth/me`.
-- **Users**: `GET /users/search?q=…` — find people by email/name fragment.
-- **Invitations**: `POST /invitations` — invite by email, optionally with
-  `groupId`; mails an accept-invite link.
-- **Groups**: `POST/GET /groups`, `GET /groups/:id`, `GET /groups/:id/balances`,
-  `POST /groups/:id/members`, `DELETE /groups/:id/members/:userId` (204).
-  Creating with `otherUserId` opens (or reuses) a `DIRECT` split.
-- **Categories**: `GET /categories`.
-- **Expenses**: `POST/GET /groups/:id/expenses`, `PATCH /expenses/:id`,
-  `DELETE /expenses/:id` (204). Splits are `EQUAL` (remainder to the first
-  participant) or `EXACT` (amounts must sum to `amountCents`).
-- **Settlements**: `GET /groups/:id/settlements/preview` (proposed
-  transfers), `POST /groups/:id/settlements` (execute/record them).
-- **Activity**: `GET /groups/:id/activity` and `GET /activity`
-  (paginated, `page`/`limit`).
-- **Analytics**: `GET /analytics/me?from=&to=&groupBy=category|month`.
-- **Scaffold**: `GET /` returns `Hello World!` (`AppController`/`AppService`).
+- **Auth:** `POST /auth/register`, `POST /auth/verify-email`, `POST /auth/login`,
+  `POST /auth/logout` (204), `POST /auth/accept-invite`, `GET /auth/me`
+- **Users:** `GET /users/search?q=…`
+- **Invitations:** `POST /invitations` `{email, groupId?}`
+- **Groups:** `POST/GET /groups`, `GET /groups/:id`, `PATCH /groups/:id`
+  (rename), `GET /groups/:id/balances`, `POST /groups/:id/members`,
+  `DELETE /groups/:id/members/:userId` (204)
+- **Categories:** `GET /categories`
+- **Expenses:** `POST/GET /groups/:id/expenses`, `PATCH /expenses/:id`,
+  `DELETE /expenses/:id` (204) — `EQUAL` (remainder to first participant) or
+  `EXACT` (shares must sum to the total)
+- **Settlements:** `GET /groups/:id/settlements/preview`, `POST /groups/:id/settlements`
+- **Activity:** `GET /groups/:id/activity`, `GET /activity` (paginated)
+- **Analytics:** `GET /analytics/me?from=&to=&groupBy=category|month`
 
 ## Email
 
-Current state: `@nestjs/mail` with **`FileMailTransport`** writing `.eml`
-files to `var/mail/` in dev (`src/mail/mail.module.ts`). There is no SMTP
-sending yet — the `SMTP_*` variables in `.env.example` and the Mailpit
-service in `docker-compose.yml` are placeholders for future use. Only two
-mails exist today, both from `AuthMailService`:
+Two transactional mails, both rendered from
+`src/mail/templates/` (`verify-email`, `invite`, each `.html` + `.txt`,
+wrapped in a shared branded `layout`) via `@nestjs/mail`’s
+`FileTemplateEngine`:
 
-- **Verify**: sent on registration; link `${APP_URL}/verify-email?token=…`,
-  7-day expiry.
-- **Invite**: sent by `POST /invitations`; link
-  `${APP_URL}/accept-invite?token=…`, 7-day expiry.
+- **Verify** — on registration; `${APP_URL}/verify-email?token=…`, 7-day expiry.
+- **Invite** — from `POST /invitations`; `${APP_URL}/accept-invite?token=…`,
+  7-day expiry; shows the inviter’s name when known.
 
-To test a flow locally: trigger register/invite, open the newest file in
-`var/mail/`, and extract the token from the link. The body is
-quoted-printable encoded — strip soft line breaks (`=\n` / `=\r\n`) and
-decode `=XX` escapes before copying the token, or the link will be broken.
+Delivery (see precedence above): Resend HTTPS API when `RESEND_API_KEY` is
+set — **required on hosts that block outbound SMTP**, such as Render’s free
+tier (ports 25/465/587 are blocked there; SMTP connects time out) — otherwise
+SMTP via `MAIL_URL`/`SMTP_*` (e.g. a local Mailpit). Sends happen after the
+DB transaction commits and are retried by the mailer (3 attempts, backoff);
+a mail failure surfaces as a request error while the account/invite already
+exists and can be re-sent by retrying.
+
+In tests (`NODE_ENV=test`) mail is captured in memory
+(`InMemoryMailTransport`) — no files, no network.
+
+## Deployment
+
+Production runs on **Render** (free web service) with **Neon** Postgres and
+the Netlify-hosted frontend proxying `/api` here (see the frontend README).
+The exact setup that works:
+
+- **Build command:** `npm install --include=dev && npm run build`
+  (`--include=dev` is required: `NODE_ENV=production` makes npm skip
+  devDependencies, and `nest build` needs `@nestjs/cli`).
+- **Start command:**
+  `npx --knexfile dist/database/knex.config.js migrate:latest && … seed:run && node dist/main`
+  — migrations/seeds are idempotent, so every boot self-migrates.
+- **Env:** `NODE_ENV=production`, `DATABASE_URL`, `APP_URL=https://<your-domain>`,
+  `RESEND_API_KEY` (+ `MAIL_FROM`), `PORT` provided by the platform.
+- **Health check:** `/`.
+- **Free-tier caveats:** the instance sleeps when idle (first request after
+  idle cold-starts in ~30–60s) and outbound SMTP is blocked — hence the
+  Resend API transport above.
+
+Knex config note: migration/seed directories are resolved relative to the
+config file (`import.meta.dirname`) with extension filtering (`.ts` in
+`src`, `.js` in `dist`), so the compiled `--knexfile dist/…` invocation
+works from any working directory.
 
 ## Testing
 
-- **Unit** (`npm test`): Vitest config `vitest.config.ts` includes
-  co-located `src/**/*.spec.ts` only — no database needed. Last verified
-  run: **115 tests passed across 13 files**.
-- **E2E** (`npm run test:e2e`): separate config `vitest.config.e2e.ts`
-  includes `test/*.e2e-spec.ts` (11 files, 41 `it()` definitions at last
-  run). They boot the full `AppModule` with supertest against a real
-  Postgres selected by `TEST_DATABASE_URL` (Vitest sets
-  `NODE_ENV=test`, which selects the `test` Knex config). E2E tests clean
-  up their own rows; some seed categories themselves via
-  `src/database/seeds/categories.seed.ts`.
+- **Unit:** `npm test` — Vitest over co-located `src/**/*.spec.ts`, no DB
+  needed. Currently **131 tests / 15 files**.
+- **E2E:** `npm run test:e2e` — boots `AppModule` (supertest) against the
+  test DB selected by `TEST_DATABASE_URL` (`NODE_ENV=test`); mail is captured
+  in memory. Currently **41 tests / 11 files**. Set up once with
+  `npx knex migrate:latest --env test`, then `npm run test:e2e`.
 
-Set up the test database before running e2e:
+## Troubleshooting
 
-```bash
-npx knex migrate:latest --env test
-npm run test:e2e
-```
-
-Run a single unit file with `npx vitest run src/app.controller.spec.ts`.
+- **`nest: not found` in a production build** — devDependencies were skipped;
+  use `npm install --include=dev` in the build command (see Deployment).
+- **Mail connect timeouts to `smtp.resend.com:587`** — your host blocks
+  outbound SMTP (Render free tier does). Set `RESEND_API_KEY` to use the
+  HTTPS API transport instead.
+- **`ENOENT …/dist/database/dist/database/migrations`** — an old relative
+  Knex path; fixed by resolving directories from the config file location.
+- **504s on the first request after idle** — free-tier cold start exceeding
+  the proxy’s timeout; retry, or keep the service warm / upgrade the instance.
+- **Type-aware lint won’t start on Windows** — Application Control may block
+  `tsgolint.exe`; use `npx oxlint src/ test/` as the fallback.
 
 ## Known limitations
 
-- **Email is dev-only.** Mail goes to `var/mail/*.eml` files via
-  `FileMailTransport`; there is no SMTP delivery yet, despite the `SMTP_*`
-  placeholders and Mailpit service.
-- **Type-aware lint can be blocked** by Windows Application Control
-  (`tsgolint.exe`); use the plain `npx oxlint src/ test/` fallback above.
-- **The app is unlinked from NestJS Observe** until `OBSERVE_APP_KEY` /
-  `OBSERVE_APP_SECRET` are set (run `npx @nestjs/observe link`); while
-  unlinked it sends no telemetry.
 - `APP_CURRENCY` is declared in `.env.example` but not yet read by any code.
+- The app sends no telemetry until linked to NestJS Observe
+  (`npx @nestjs/observe link`).
+- Free-tier hosting sleeps when idle; there is no background-job/scheduler
+  infrastructure (all work is request-scoped).
