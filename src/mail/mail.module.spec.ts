@@ -1,4 +1,4 @@
-import { InMemoryMailTransport, SmtpTransport } from '@nestjs/mail';
+import { InMemoryMailTransport, ResendTransport, SmtpTransport } from '@nestjs/mail';
 import { describe, expect, it } from 'vitest';
 import { resolveMailOptions } from './mail.module.js';
 
@@ -6,6 +6,17 @@ describe('resolveMailOptions', () => {
   it('captures mail in memory under NODE_ENV=test', () => {
     const options = resolveMailOptions({ NODE_ENV: 'test' });
     expect(options.transport).toBeInstanceOf(InMemoryMailTransport);
+  });
+
+  it('builds a Resend API transport from RESEND_API_KEY, taking precedence over MAIL_URL', () => {
+    const options = resolveMailOptions({
+      NODE_ENV: 'production',
+      RESEND_API_KEY: 're_test-key',
+      MAIL_URL: 'smtp://resend:test-key@smtp.resend.com:587',
+      MAIL_FROM: 'SettleUp <no-reply@example.com>',
+    });
+    expect(options.transport).toBeInstanceOf(ResendTransport);
+    expect(options.from).toBe('SettleUp <no-reply@example.com>');
   });
 
   it('builds an SMTP transport from MAIL_URL', () => {
