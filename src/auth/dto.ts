@@ -2,6 +2,7 @@ export interface RegisterRequest {
   email: string;
   password: string;
   name: string;
+  defaultCurrency?: string;
 }
 
 export interface VerifyEmailRequest {
@@ -17,6 +18,12 @@ export interface AcceptInviteRequest {
   token: string;
   name: string;
   password: string;
+  defaultCurrency?: string;
+}
+
+export interface UpdateProfileRequest {
+  name?: string;
+  defaultCurrency?: string;
 }
 
 export interface UserProfile {
@@ -24,5 +31,6 @@ export interface UserProfile {
   email: string;
   name: string | null;
   status: string;
+  defaultCurrency: string;
   emailVerifiedAt: string | null;
 }

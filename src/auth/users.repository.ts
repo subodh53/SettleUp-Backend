@@ -8,6 +8,7 @@ export interface CreateUserInput {
   name?: string | null;
   passwordHash?: string | null;
   status?: UserRow['status'];
+  defaultCurrency?: string;
 }
 
 @Injectable()
@@ -31,6 +32,7 @@ export class UsersRepository {
         name: input.name ?? null,
         password_hash: input.passwordHash ?? null,
         status: input.status ?? 'INVITED',
+        default_currency: input.defaultCurrency ?? 'EUR',
       })
       .returning('*');
     return row;
@@ -38,7 +40,9 @@ export class UsersRepository {
 
   async update(
     id: string,
-    patch: Partial<Pick<UserRow, 'name' | 'status' | 'password_hash' | 'email_verified_at'>>,
+    patch: Partial<
+      Pick<UserRow, 'name' | 'status' | 'password_hash' | 'email_verified_at' | 'default_currency'>
+    >,
     tx?: Knex.Transaction,
   ): Promise<UserRow> {
     const [row] = await this.db(tx)<UserRow>('users')
@@ -55,7 +59,16 @@ export class UsersRepository {
   ): Promise<Array<Omit<UserRow, 'password_hash'>>> {
     const trimmed = query.trim();
     const base = this.db(tx)<Omit<UserRow, 'password_hash'>>('users')
-      .select('id', 'email', 'name', 'status', 'email_verified_at', 'created_at', 'updated_at')
+      .select(
+        'id',
+        'email',
+        'name',
+        'status',
+        'default_currency',
+        'email_verified_at',
+        'created_at',
+        'updated_at',
+      )
       .whereNot({ id: excludeUserId })
       .orderBy('name')
       .limit(20);

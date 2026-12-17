@@ -16,7 +16,7 @@ import {
   GroupsService,
   type AddMemberRequest,
   type CreateGroupRequest,
-  type RenameGroupRequest,
+  type PatchGroupRequest,
 } from './groups.service.js';
 import { BalancesService } from './balances.service.js';
 
@@ -47,7 +47,7 @@ export class GroupsController {
   rename(
     @CurrentUser() user: UserProfile,
     @Param('id') id: string,
-    @Body() body: RenameGroupRequest,
+    @Body() body: PatchGroupRequest,
   ) {
     return this.groups.rename(user, id, body);
   }

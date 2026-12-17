@@ -8,6 +8,7 @@ export interface ConsumedSpendOptions {
   from?: Date;
   to?: Date;
   groupBy: AnalyticsGroupBy;
+  currency: string;
 }
 
 export interface AnalyticsBucket {
@@ -32,7 +33,9 @@ export class AnalyticsRepository {
   ): Promise<AnalyticsBucket[]> {
     let query = this.knex('expense_splits')
       .join('expenses', 'expenses.id', 'expense_splits.expense_id')
+      .join('groups', 'groups.id', 'expenses.group_id')
       .where('expense_splits.user_id', userId)
+      .where('groups.currency', options.currency)
       .whereNull('expenses.deleted_at');
 
     if (options.from) {

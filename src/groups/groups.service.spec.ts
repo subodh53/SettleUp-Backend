@@ -59,6 +59,7 @@ function groupRow(overrides: Partial<GroupRow> = {}): GroupRow {
     id: 'group-1',
     type: 'GROUP',
     name: 'Trip to Oslo',
+    currency: 'EUR',
     direct_key: null,
     archived_at: null,
     created_at: new Date(),
@@ -80,6 +81,7 @@ function setup() {
     createGroup: vi.fn(),
     addMember: vi.fn(),
     updateGroup: vi.fn(),
+    hasExpenses: vi.fn(),
     countActiveMembers: vi.fn(),
     findById: vi.fn(),
     isActiveMember: vi.fn(),
@@ -106,7 +108,17 @@ describe('GroupsService.create', () => {
 
     const result = await service.create(caller, { name: 'Trip to Oslo' });
 
-    expect(result).toMatchObject({ id: 'group-1', type: 'GROUP', memberCount: 1 });
+    expect(result).toMatchObject({
+      id: 'group-1',
+      type: 'GROUP',
+      memberCount: 1,
+      currency: 'EUR',
+      directOtherUserId: null,
+    });
+    expect(groups.createGroup).toHaveBeenCalledWith(
+      { type: 'GROUP', name: 'Trip to Oslo', currency: 'EUR' },
+      expect.anything(),
+    );
     expect(groups.addMember).toHaveBeenCalledWith('group-1', 'z-caller', expect.anything());
     expect(activity.record).toHaveBeenCalledWith(expect.anything(), {
       actorUserId: 'z-caller',
@@ -138,10 +150,20 @@ describe('GroupsService.create', () => {
 
     expect(groups.lockDirectKey).toHaveBeenCalledWith('a-other:z-caller', expect.anything());
     expect(groups.createGroup).toHaveBeenCalledWith(
-      { type: 'DIRECT', name: "Ana's split with Ben", directKey: 'a-other:z-caller' },
+      {
+        type: 'DIRECT',
+        name: "Ana's split with Ben",
+        directKey: 'a-other:z-caller',
+        currency: 'EUR',
+      },
       expect.anything(),
     );
-    expect(result).toMatchObject({ type: 'DIRECT', memberCount: 2 });
+    expect(result).toMatchObject({
+      type: 'DIRECT',
+      memberCount: 2,
+      currency: 'EUR',
+      directOtherUserId: 'a-other',
+    });
     expect(groups.addMember).toHaveBeenCalledTimes(2);
   });
 
@@ -161,6 +183,171 @@ describe('GroupsService.create', () => {
     expect(result.id).toBe('group-1');
     expect(groups.createGroup).not.toHaveBeenCalled();
     expect(activity.record).not.toHaveBeenCalled();
+  });
+
+  it('stores a valid supplied currency on a named GROUP', async () => {
+    const { groups, service } = setup();
+    (groups.createGroup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({ currency: 'USD' }),
+    );
+
+    const result = await service.create(caller, {
+      name: 'Trip to Oslo',
+      currency: 'USD',
+    });
+
+    expect(groups.createGroup).toHaveBeenCalledWith(
+      { type: 'GROUP', name: 'Trip to Oslo', currency: 'USD' },
+      expect.anything(),
+    );
+    expect(result).toMatchObject({ currency: 'USD', directOtherUserId: null });
+  });
+
+  it('rejects an unsupported currency on a named GROUP with 400', async () => {
+    const { groups, service } = setup();
+
+    await expect(
+      service.create(caller, { name: 'Trip to Oslo', currency: 'JPY' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(groups.createGroup).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unsupported supplied currency on DIRECT with 400', async () => {
+    const { groups, users, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(otherUser);
+
+    await expect(
+      service.create(caller, { otherUserId: 'a-other', currency: 'JPY' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(groups.createGroup).not.toHaveBeenCalled();
+  });
+
+  it("defaults DIRECT to the caller's default_currency when currency is omitted", async () => {
+    const { groups, users, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockImplementation(
+      async (id: string) =>
+        id === 'z-caller'
+          ? { ...otherUser, id: 'z-caller', default_currency: 'USD' }
+          : otherUser,
+    );
+    (groups.findActiveDirectByKey as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (groups.createGroup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({ type: 'DIRECT', currency: 'USD', direct_key: 'a-other:z-caller' }),
+    );
+
+    const result = await service.create(caller, { otherUserId: 'a-other' });
+
+    expect(groups.createGroup).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'DIRECT', currency: 'USD' }),
+      expect.anything(),
+    );
+    expect(result).toMatchObject({ currency: 'USD', directOtherUserId: 'a-other' });
+  });
+
+  it('lets a valid supplied DIRECT currency win over the caller default', async () => {
+    const { groups, users, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockImplementation(
+      async (id: string) =>
+        id === 'z-caller'
+          ? { ...otherUser, id: 'z-caller', default_currency: 'USD' }
+          : otherUser,
+    );
+    (groups.findActiveDirectByKey as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (groups.createGroup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({ type: 'DIRECT', currency: 'GBP', direct_key: 'a-other:z-caller' }),
+    );
+
+    const result = await service.create(caller, {
+      otherUserId: 'a-other',
+      currency: 'GBP',
+    });
+
+    expect(result.currency).toBe('GBP');
+    expect(groups.createGroup).toHaveBeenCalledWith(
+      expect.objectContaining({ currency: 'GBP' }),
+      expect.anything(),
+    );
+  });
+
+  function mockExistingDirect(groups: ReturnType<typeof setup>['groups']) {
+    (groups.findActiveDirectByKey as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({
+        type: 'DIRECT',
+        name: "Ana's split with Ben",
+        currency: 'EUR',
+        direct_key: 'a-other:z-caller',
+      }),
+    );
+    (groups.listMembers as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { user_id: 'z-caller', left_at: null },
+      { user_id: 'a-other', left_at: null },
+    ]);
+  }
+
+  it('Q16: reusing an expense-free DIRECT adopts the effective currency', async () => {
+    const { groups, users, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(otherUser);
+    mockExistingDirect(groups);
+    (groups.hasExpenses as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+
+    const result = await service.create(caller, {
+      otherUserId: 'a-other',
+      currency: 'USD',
+    });
+
+    expect(groups.hasExpenses).toHaveBeenCalledWith('group-1', expect.anything());
+    expect(groups.updateGroup).toHaveBeenCalledWith(
+      'group-1',
+      { currency: 'USD' },
+      expect.anything(),
+    );
+    expect(groups.createGroup).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ currency: 'USD', directOtherUserId: 'a-other' });
+  });
+
+  it('Q16: reusing a DIRECT with expenses keeps its existing currency', async () => {
+    const { groups, users, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(otherUser);
+    mockExistingDirect(groups);
+    (groups.hasExpenses as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
+    const result = await service.create(caller, {
+      otherUserId: 'a-other',
+      currency: 'USD',
+    });
+
+    expect(groups.updateGroup).not.toHaveBeenCalled();
+    expect(groups.createGroup).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ currency: 'EUR', directOtherUserId: 'a-other' });
+  });
+
+  it('includes currency and directOtherUserId on list summaries', async () => {
+    const { groups, service } = setup();
+    (groups.listForUser as ReturnType<typeof vi.fn>).mockResolvedValue([
+      {
+        ...groupRow({ type: 'DIRECT', currency: 'USD' }),
+        member_count: 2,
+        direct_other_user_id: 'a-other',
+      },
+      {
+        ...groupRow({ id: 'group-2', currency: 'SEK' }),
+        member_count: 3,
+        direct_other_user_id: null,
+      },
+    ]);
+
+    const result = await service.list(caller);
+
+    expect(result[0]).toMatchObject({
+      currency: 'USD',
+      directOtherUserId: 'a-other',
+      memberCount: 2,
+    });
+    expect(result[1]).toMatchObject({
+      currency: 'SEK',
+      directOtherUserId: null,
+      memberCount: 3,
+    });
   });
 
   it('rejects creating a DIRECT with yourself or an unknown user', async () => {
@@ -208,9 +395,16 @@ describe('GroupsService.detail', () => {
       },
     ]);
 
+    (groups.hasExpenses as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
     const result = await service.detail(caller, 'group-1');
 
     expect(result.name).toBe('Trip to Oslo');
+    expect(result).toMatchObject({
+      currency: 'EUR',
+      hasExpenses: true,
+      directOtherUserId: null,
+    });
     expect(result.members).toEqual([
       expect.objectContaining({ userId: 'z-caller', email: 'ana@example.com', leftAt: null }),
     ]);
@@ -587,5 +781,113 @@ describe('GroupsService.rename', () => {
     expect(result.name).toBe('Oslo Trip 2026');
     expect(groups.updateGroup).not.toHaveBeenCalled();
     expect(activity.record).not.toHaveBeenCalled();
+  });
+});
+
+describe('GroupsService.rename (PATCH currency)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  function mockDetail(groups: ReturnType<typeof setup>['groups']) {
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+    (groups.listMembers as ReturnType<typeof vi.fn>).mockResolvedValue([
+      memberRow('z-caller', 'ana@example.com', 'Ana Lee'),
+    ]);
+  }
+
+  it('persists a currency change on an expense-free group', async () => {
+    const { groups, activity, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(groupRow())
+      .mockResolvedValue(groupRow({ currency: 'USD' }));
+    mockDetail(groups);
+    (groups.hasExpenses as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+    (groups.updateGroup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({ currency: 'USD' }),
+    );
+
+    const result = await service.rename(caller, 'group-1', { currency: 'USD' });
+
+    expect(groups.updateGroup).toHaveBeenCalledWith(
+      'group-1',
+      { currency: 'USD' },
+      expect.anything(),
+    );
+    expect(activity.record).toHaveBeenCalledWith(expect.anything(), {
+      actorUserId: 'z-caller',
+      action: 'GROUP_CURRENCY_CHANGED',
+      groupId: 'group-1',
+      metadata: { previousCurrency: 'EUR', currency: 'USD' },
+    });
+    expect(result).toMatchObject({ currency: 'USD', hasExpenses: false });
+  });
+
+  it('rejects a currency change once the group has an expense, leaving it unchanged', async () => {
+    const { groups, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(groupRow());
+    mockDetail(groups);
+    (groups.hasExpenses as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
+    await expect(
+      service.rename(caller, 'group-1', { currency: 'USD' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(groups.updateGroup).not.toHaveBeenCalled();
+  });
+
+  it('rejects an unsupported currency with 400', async () => {
+    const { groups, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(groupRow());
+    mockDetail(groups);
+
+    await expect(
+      service.rename(caller, 'group-1', { currency: 'JPY' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(groups.updateGroup).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-member currency change with 403', async () => {
+    const { groups, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(groupRow());
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+
+    await expect(
+      service.rename(caller, 'group-1', { currency: 'USD' }),
+    ).rejects.toBeInstanceOf(ForbiddenException);
+    expect(groups.updateGroup).not.toHaveBeenCalled();
+  });
+
+  it('rejects a currency change on an archived group', async () => {
+    const { groups, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({ archived_at: new Date() }),
+    );
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockResolvedValue(true);
+
+    await expect(
+      service.rename(caller, 'group-1', { currency: 'USD' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(groups.updateGroup).not.toHaveBeenCalled();
+  });
+
+  it('can rename and change currency together on an expense-free group', async () => {
+    const { groups, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>)
+      .mockResolvedValueOnce(groupRow())
+      .mockResolvedValue(groupRow({ name: 'New Name', currency: 'USD' }));
+    mockDetail(groups);
+    (groups.hasExpenses as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+
+    const result = await service.rename(caller, 'group-1', {
+      name: 'New Name',
+      currency: 'USD',
+    });
+
+    expect(groups.updateGroup).toHaveBeenCalledWith(
+      'group-1',
+      { name: 'New Name', currency: 'USD' },
+      expect.anything(),
+    );
+    expect(result).toMatchObject({ name: 'New Name', currency: 'USD' });
   });
 });

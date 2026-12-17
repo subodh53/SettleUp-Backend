@@ -1,10 +1,24 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res } from '@nestjs/common';
+import {
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Patch,
+  Post,
+  Req,
+  Res,
+  UseGuards,
+} from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { AuthService } from './auth.service.js';
+import { AuthGuard } from './auth.guard.js';
+import { CurrentUser } from './current-user.decorator.js';
 import type {
   AcceptInviteRequest,
   LoginRequest,
   RegisterRequest,
+  UpdateProfileRequest,
+  UserProfile,
   VerifyEmailRequest,
 } from './dto.js';
 import { SESSION_COOKIE, sessionTokenFromRequest } from './session-cookie.js';
@@ -76,5 +90,14 @@ export class AuthController {
   @Get('me')
   async me(@Req() request: Request) {
     return this.auth.me(sessionTokenFromRequest(request));
+  }
+
+  @Patch('me')
+  @UseGuards(AuthGuard)
+  async updateMe(
+    @CurrentUser() user: UserProfile,
+    @Body() body: UpdateProfileRequest,
+  ) {
+    return this.auth.updateProfile(user.id, body);
   }
 }

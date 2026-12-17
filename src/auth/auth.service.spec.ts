@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UserRow } from '../database/rows.js';
 import type { AuthMailService } from '../mail/auth-mail.service.js';
 import { AuthService } from './auth.service.js';
+import { AuthGuard } from './auth.guard.js';
 import { hashPassword } from './crypto.js';
 import type { EmailTokensRepository } from './email-tokens.repository.js';
 import type { SessionsRepository } from './sessions.repository.js';
@@ -14,6 +15,7 @@ const invitedUser: UserRow = {
   email: 'ana@example.com',
   name: null,
   status: 'INVITED',
+  default_currency: 'EUR',
   password_hash: null,
   email_verified_at: null,
   created_at: new Date(),
@@ -64,6 +66,7 @@ describe('AuthService', () => {
         email: 'ana@example.com',
         name: 'Ana',
         passwordHash: expect.stringMatching(/^\$argon2id\$/),
+        defaultCurrency: 'EUR',
       }),
       expect.anything(),
     );
@@ -75,6 +78,42 @@ describe('AuthService', () => {
       expect.anything(),
     );
     expect(mail.sendVerifyEmail).toHaveBeenCalledWith('ana@example.com', expect.any(String));
+  });
+
+  it('persists a valid supplied default currency for a new user', async () => {
+    const { users, service } = setup();
+    (users.findByEmail as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (users.create as ReturnType<typeof vi.fn>).mockResolvedValue(invitedUser);
+
+    await service.register({
+      email: 'ana@example.com',
+      password: 'password123',
+      name: 'Ana',
+      defaultCurrency: 'USD',
+    });
+
+    expect(users.create).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultCurrency: 'USD' }),
+      expect.anything(),
+    );
+  });
+
+  it('falls back to EUR for a new user with an invalid default currency', async () => {
+    const { users, service } = setup();
+    (users.findByEmail as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (users.create as ReturnType<typeof vi.fn>).mockResolvedValue(invitedUser);
+
+    await service.register({
+      email: 'ana@example.com',
+      password: 'password123',
+      name: 'Ana',
+      defaultCurrency: 'JPY',
+    });
+
+    expect(users.create).toHaveBeenCalledWith(
+      expect.objectContaining({ defaultCurrency: 'EUR' }),
+      expect.anything(),
+    );
   });
 
   it('rejects registration with a missing or blank name', async () => {
@@ -103,6 +142,90 @@ describe('AuthService', () => {
     expect(users.update).toHaveBeenCalledWith(
       'user-1',
       expect.objectContaining({ password_hash: expect.stringMatching(/^\$argon2id\$/), name: 'Ana' }),
+      expect.anything(),
+    );
+  });
+
+  it('Q17: valid supplied currency overwrites an existing row on register', async () => {
+    const { users, service } = setup();
+    const existing: UserRow = {
+      ...invitedUser,
+      name: 'Ana',
+      password_hash: 'existing-hash',
+      default_currency: 'GBP',
+    };
+    (users.findByEmail as ReturnType<typeof vi.fn>).mockResolvedValue(existing);
+    (users.update as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...existing,
+      default_currency: 'USD',
+    });
+
+    await service.register({
+      email: 'ana@example.com',
+      password: 'password123',
+      name: 'Ana',
+      defaultCurrency: 'USD',
+    });
+
+    expect(users.create).not.toHaveBeenCalled();
+    expect(users.update).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ default_currency: 'USD' }),
+      expect.anything(),
+    );
+  });
+
+  it('Q17: missing or invalid currency leaves an existing row untouched on register', async () => {
+    const { users, service } = setup();
+    const existing: UserRow = {
+      ...invitedUser,
+      name: 'Ana',
+      password_hash: 'existing-hash',
+      default_currency: 'GBP',
+    };
+    (users.findByEmail as ReturnType<typeof vi.fn>).mockResolvedValue(existing);
+    (users.update as ReturnType<typeof vi.fn>).mockResolvedValue(existing);
+
+    await service.register({
+      email: 'ana@example.com',
+      password: 'password123',
+      name: 'Ana',
+    });
+    await service.register({
+      email: 'ana@example.com',
+      password: 'password123',
+      name: 'Ana',
+      defaultCurrency: 'JPY',
+    });
+
+    // No patch keys at all: name/password already set and currency untouched.
+    expect(users.update).not.toHaveBeenCalled();
+    expect(users.create).not.toHaveBeenCalled();
+  });
+
+  it('invited placeholder claimed via /register gets the supplied currency', async () => {
+    const { users, service } = setup();
+    (users.findByEmail as ReturnType<typeof vi.fn>).mockResolvedValue(invitedUser);
+    (users.update as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...invitedUser,
+      name: 'Ana',
+      default_currency: 'SEK',
+    });
+
+    await service.register({
+      email: 'ana@example.com',
+      password: 'password123',
+      name: 'Ana',
+      defaultCurrency: 'SEK',
+    });
+
+    expect(users.update).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({
+        default_currency: 'SEK',
+        name: 'Ana',
+        password_hash: expect.stringMatching(/^\$argon2id\$/),
+      }),
       expect.anything(),
     );
   });
@@ -204,7 +327,10 @@ describe('AuthService', () => {
     });
     (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(activeUser);
 
-    await expect(service.me('valid-token')).resolves.toMatchObject({ email: 'ana@example.com' });
+    await expect(service.me('valid-token')).resolves.toMatchObject({
+      email: 'ana@example.com',
+      defaultCurrency: 'EUR',
+    });
 
     (sessions.findByTokenHash as ReturnType<typeof vi.fn>).mockResolvedValue({
       user_id: 'user-1',
@@ -243,6 +369,7 @@ describe('AuthService', () => {
         name: 'Ben',
         password_hash: expect.stringMatching(/^\$argon2id\$/),
         status: 'ACTIVE',
+        default_currency: 'EUR',
       }),
       expect.anything(),
     );
@@ -253,6 +380,171 @@ describe('AuthService', () => {
       expect.any(Date),
       expect.anything(),
     );
+  });
+
+  it('accept-invite claim persists the resolved currency on the claimed row', async () => {
+    const { users, emailTokens, service } = setup();
+    (emailTokens.findUsable as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: 'invite-1',
+      user_id: 'user-1',
+    });
+    (emailTokens.markUsed as ReturnType<typeof vi.fn>).mockResolvedValue(1);
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(invitedUser);
+    (users.update as ReturnType<typeof vi.fn>).mockImplementation(
+      async (_id: string, patch: Partial<UserRow>) => ({
+        ...invitedUser,
+        name: 'Ben',
+        status: 'ACTIVE' as const,
+        email_verified_at: new Date(),
+        default_currency: patch.default_currency ?? 'EUR',
+      }),
+    );
+
+    const valid = await service.acceptInvite({
+      token: 'invite-token',
+      name: 'Ben',
+      password: 'password123',
+      defaultCurrency: 'USD',
+    });
+    expect(valid.user.defaultCurrency).toBe('USD');
+
+    const invalid = await service.acceptInvite({
+      token: 'invite-token',
+      name: 'Ben',
+      password: 'password123',
+      defaultCurrency: 'JPY',
+    });
+    expect(invalid.user.defaultCurrency).toBe('EUR');
+
+    expect(users.update).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ default_currency: 'USD' }),
+      expect.anything(),
+    );
+    expect(users.update).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ default_currency: 'EUR' }),
+      expect.anything(),
+    );
+  });
+
+  it('PATCH /auth/me updates name only and leaves currency unchanged', async () => {
+    const { users, service } = setup();
+    const current: UserRow = {
+      ...invitedUser,
+      name: 'Ana',
+      status: 'ACTIVE',
+      default_currency: 'GBP',
+      email_verified_at: new Date(),
+    };
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(current);
+    (users.update as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...current,
+      name: 'Ana Maria',
+    });
+
+    const result = await service.updateProfile('user-1', { name: '  Ana Maria  ' });
+
+    expect(users.update).toHaveBeenCalledWith('user-1', { name: 'Ana Maria' });
+    expect(result).toMatchObject({ name: 'Ana Maria', defaultCurrency: 'GBP' });
+  });
+
+  it('PATCH /auth/me updates currency only and leaves name unchanged', async () => {
+    const { users, service } = setup();
+    const current: UserRow = {
+      ...invitedUser,
+      name: 'Ana',
+      status: 'ACTIVE',
+      default_currency: 'GBP',
+      email_verified_at: new Date(),
+    };
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(current);
+    (users.update as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...current,
+      default_currency: 'USD',
+    });
+
+    const result = await service.updateProfile('user-1', { defaultCurrency: 'USD' });
+
+    expect(users.update).toHaveBeenCalledWith('user-1', { default_currency: 'USD' });
+    expect(result).toMatchObject({ name: 'Ana', defaultCurrency: 'USD' });
+  });
+
+  it('PATCH /auth/me updates name and currency together', async () => {
+    const { users, service } = setup();
+    const current: UserRow = {
+      ...invitedUser,
+      name: 'Ana',
+      status: 'ACTIVE',
+      email_verified_at: new Date(),
+    };
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(current);
+    (users.update as ReturnType<typeof vi.fn>).mockResolvedValue({
+      ...current,
+      name: 'Ana Maria',
+      default_currency: 'SEK',
+    });
+
+    const result = await service.updateProfile('user-1', {
+      name: 'Ana Maria',
+      defaultCurrency: 'SEK',
+    });
+
+    expect(users.update).toHaveBeenCalledWith('user-1', {
+      name: 'Ana Maria',
+      default_currency: 'SEK',
+    });
+    expect(result).toMatchObject({ name: 'Ana Maria', defaultCurrency: 'SEK' });
+  });
+
+  it('PATCH /auth/me with omitted fields leaves the profile unchanged', async () => {
+    const { users, service } = setup();
+    const current: UserRow = {
+      ...invitedUser,
+      name: 'Ana',
+      status: 'ACTIVE',
+      default_currency: 'GBP',
+      email_verified_at: new Date(),
+    };
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(current);
+
+    const result = await service.updateProfile('user-1', {});
+
+    expect(users.update).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ name: 'Ana', defaultCurrency: 'GBP' });
+  });
+
+  it('PATCH /auth/me rejects a blank name and an unsupported currency', async () => {
+    const { users, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(invitedUser);
+
+    await expect(service.updateProfile('user-1', { name: '   ' })).rejects.toBeInstanceOf(
+      BadRequestException,
+    );
+    await expect(
+      service.updateProfile('user-1', { name: '' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateProfile('user-1', { defaultCurrency: 'JPY' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    await expect(
+      service.updateProfile('user-1', { defaultCurrency: '' }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(users.update).not.toHaveBeenCalled();
+  });
+
+  it('PATCH /auth/me is rejected for unauthenticated requests via AuthGuard', async () => {
+    const { service } = setup();
+    const guard = new AuthGuard(service);
+    const context = {
+      switchToHttp: () => ({
+        getRequest: () => ({ headers: {} }),
+      }),
+    };
+
+    await expect(
+      guard.canActivate(context as never),
+    ).rejects.toBeInstanceOf(UnauthorizedException);
   });
 
   it('rejects invite acceptance with a short password or unknown token', async () => {

@@ -1,4 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
+import { UsersRepository } from '../auth/users.repository.js';
+import { resolveCurrency } from '../currency/currencies.js';
 import {
   AnalyticsRepository,
   type AnalyticsBucket,
@@ -9,6 +11,7 @@ export interface AnalyticsQuery {
   from?: string | Date;
   to?: string | Date;
   groupBy?: string;
+  currency?: string;
 }
 
 export interface AnalyticsResponse {
@@ -26,7 +29,10 @@ function parseDate(value: string | Date, field: 'from' | 'to'): Date {
 
 @Injectable()
 export class AnalyticsService {
-  constructor(private readonly analytics: AnalyticsRepository) {}
+  constructor(
+    private readonly analytics: AnalyticsRepository,
+    private readonly users: UsersRepository,
+  ) {}
 
   async getMine(callerId: string, query: AnalyticsQuery = {}): Promise<AnalyticsResponse> {
     const groupBy = query.groupBy ?? 'category';
@@ -42,10 +48,19 @@ export class AnalyticsService {
       throw new BadRequestException('from must not be after to');
     }
 
+    // Omitted currency defaults to the caller's profile currency; a supplied
+    // value is resolved via resolveCurrency, so an unsupported code falls
+    // back to EUR rather than being rejected.
+    const currency =
+      query.currency === undefined
+        ? resolveCurrency((await this.users.findById(callerId))?.default_currency)
+        : resolveCurrency(query.currency);
+
     const buckets = await this.analytics.consumedSpend(callerId, {
       from,
       to,
       groupBy: validatedGroupBy,
+      currency,
     });
 
     return {

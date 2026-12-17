@@ -15,7 +15,8 @@ export class AnalyticsController {
     @Query('from') from?: string,
     @Query('to') to?: string,
     @Query('groupBy') groupBy?: string,
+    @Query('currency') currency?: string,
   ) {
-    return this.analytics.getMine(user.id, { from, to, groupBy });
+    return this.analytics.getMine(user.id, { from, to, currency, groupBy });
   }
 }

@@ -15,10 +15,15 @@ import {
   hashToken,
   verifyPassword,
 } from './crypto.js';
+import {
+  isSupportedCurrency,
+  resolveCurrency,
+} from '../currency/currencies.js';
 import type {
   AcceptInviteRequest,
   LoginRequest,
   RegisterRequest,
+  UpdateProfileRequest,
   UserProfile,
 } from './dto.js';
 import { SessionsRepository } from './sessions.repository.js';
@@ -32,6 +37,7 @@ function profile(user: UserRow): UserProfile {
     email: user.email,
     name: user.name,
     status: user.status,
+    defaultCurrency: resolveCurrency(user.default_currency),
     emailVerifiedAt: user.email_verified_at?.toISOString() ?? null,
   };
 }
@@ -72,12 +78,21 @@ export class AuthService {
         if (!existing.name) {
           patch.name = name;
         }
+        // Q17: a valid supplied code overwrites; missing/invalid leaves untouched.
+        if (isSupportedCurrency(dto?.defaultCurrency)) {
+          patch.default_currency = dto.defaultCurrency;
+        }
         user = Object.keys(patch).length
           ? await this.users.update(existing.id, patch, tx)
           : existing;
       } else {
         user = await this.users.create(
-          { email, name, passwordHash: await hashPassword(password) },
+          {
+            email,
+            name,
+            passwordHash: await hashPassword(password),
+            defaultCurrency: resolveCurrency(dto?.defaultCurrency),
+          },
           tx,
         );
       }
@@ -175,6 +190,7 @@ export class AuthService {
           password_hash: await hashPassword(password),
           email_verified_at: new Date(),
           status: 'ACTIVE',
+          default_currency: resolveCurrency(dto?.defaultCurrency),
         },
         tx,
       );
@@ -252,5 +268,37 @@ export class AuthService {
     }
 
     return profile(user);
+  }
+
+  async updateProfile(
+    userId: string,
+    dto: UpdateProfileRequest,
+  ): Promise<UserProfile> {
+    const patch: Partial<
+      Pick<UserRow, 'name' | 'default_currency'>
+    > = {};
+
+    if (dto?.name !== undefined) {
+      const name = typeof dto.name === 'string' ? dto.name.trim() : '';
+      if (!name) {
+        throw new BadRequestException('Your name is required');
+      }
+      patch.name = name;
+    }
+    if (dto?.defaultCurrency !== undefined) {
+      if (!isSupportedCurrency(dto.defaultCurrency)) {
+        throw new BadRequestException('Unsupported currency');
+      }
+      patch.default_currency = dto.defaultCurrency;
+    }
+
+    const user = await this.users.findById(userId);
+    if (!user) {
+      throw new UnauthorizedException('Not authenticated');
+    }
+    if (!Object.keys(patch).length) {
+      return profile(user);
+    }
+    return profile(await this.users.update(user.id, patch));
   }
 }

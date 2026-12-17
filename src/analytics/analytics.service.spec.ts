@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { UsersRepository } from '../auth/users.repository.js';
 import type { AnalyticsRepository } from './analytics.repository.js';
 import { AnalyticsService } from './analytics.service.js';
 
@@ -7,8 +8,11 @@ function setup() {
   const repository = {
     consumedSpend: vi.fn(),
   } as unknown as AnalyticsRepository;
-  const service = new AnalyticsService(repository);
-  return { repository, service };
+  const users = {
+    findById: vi.fn().mockResolvedValue({ id: 'user-1', default_currency: 'EUR' }),
+  } as unknown as UsersRepository;
+  const service = new AnalyticsService(repository, users);
+  return { repository, users, service };
 }
 
 describe('AnalyticsService.getMine', () => {
@@ -17,7 +21,7 @@ describe('AnalyticsService.getMine', () => {
   });
 
   it('defaults to category grouping and sums the total from buckets', async () => {
-    const { repository, service } = setup();
+    const { repository, users, service } = setup();
     (repository.consumedSpend as ReturnType<typeof vi.fn>).mockResolvedValue([
       { key: 'food', label: 'Food', amountCents: 1500 },
       { key: 'other', label: 'Other', amountCents: 500 },
@@ -25,10 +29,12 @@ describe('AnalyticsService.getMine', () => {
 
     const result = await service.getMine('user-1', {});
 
+    expect(users.findById).toHaveBeenCalledWith('user-1');
     expect(repository.consumedSpend).toHaveBeenCalledWith('user-1', {
       from: undefined,
       to: undefined,
       groupBy: 'category',
+      currency: 'EUR',
     });
     expect(result).toEqual({
       totalCents: 2000,
@@ -56,6 +62,7 @@ describe('AnalyticsService.getMine', () => {
       from: new Date('2026-11-01T00:00:00.000Z'),
       to: new Date('2026-12-31T23:59:59.999Z'),
       groupBy: 'month',
+      currency: 'EUR',
     });
     expect(result.totalCents).toBe(1250);
     expect(result.buckets).toHaveLength(2);
@@ -67,6 +74,68 @@ describe('AnalyticsService.getMine', () => {
 
     const result = await service.getMine('user-1', { groupBy: 'category' });
 
+    expect(result).toEqual({ totalCents: 0, buckets: [] });
+  });
+
+  it('passes an explicit currency through without looking up the profile', async () => {
+    const { repository, users, service } = setup();
+    (repository.consumedSpend as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { key: 'food', label: 'Food', amountCents: 900 },
+    ]);
+
+    const result = await service.getMine('user-1', { currency: 'USD' });
+
+    expect(users.findById).not.toHaveBeenCalled();
+    expect(repository.consumedSpend).toHaveBeenCalledWith('user-1', {
+      from: undefined,
+      to: undefined,
+      groupBy: 'category',
+      currency: 'USD',
+    });
+    expect(result.totalCents).toBe(900);
+  });
+
+  it('defaults an omitted currency to the caller profile default_currency', async () => {
+    const { repository, users, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue({
+      id: 'user-1',
+      default_currency: 'SEK',
+    });
+    (repository.consumedSpend as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { key: 'food', label: 'Food', amountCents: 1200 },
+    ]);
+
+    await service.getMine('user-1', {});
+
+    expect(repository.consumedSpend).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ currency: 'SEK' }),
+    );
+  });
+
+  it('resolves an unsupported supplied currency to EUR', async () => {
+    const { repository, users, service } = setup();
+    (repository.consumedSpend as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+
+    await service.getMine('user-1', { currency: 'JPY' });
+
+    expect(users.findById).not.toHaveBeenCalled();
+    expect(repository.consumedSpend).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ currency: 'EUR' }),
+    );
+  });
+
+  it('returns zero for a currency with no spending', async () => {
+    const { repository, service } = setup();
+    (repository.consumedSpend as ReturnType<typeof vi.fn>).mockResolvedValue([]);
+
+    const result = await service.getMine('user-1', { currency: 'CHF' });
+
+    expect(repository.consumedSpend).toHaveBeenCalledWith(
+      'user-1',
+      expect.objectContaining({ currency: 'CHF' }),
+    );
     expect(result).toEqual({ totalCents: 0, buckets: [] });
   });
 

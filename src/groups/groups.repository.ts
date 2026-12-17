@@ -11,16 +11,19 @@ import type {
 export interface CreateGroupInput {
   type: GroupType;
   name: string;
+  currency?: string;
   directKey?: string | null;
 }
 
 export interface GroupListRow extends GroupRow {
   member_count: number;
+  direct_other_user_id: string | null;
 }
 
 export interface UpdateGroupPatch {
   type?: GroupType;
   name?: string;
+  currency?: string;
   direct_key?: string | null;
   archived_at?: Date | null;
 }
@@ -60,6 +63,7 @@ export class GroupsRepository {
       .insert({
         type: input.type,
         name: input.name,
+        currency: input.currency ?? 'EUR',
         direct_key: input.directKey ?? null,
       })
       .returning('*');
@@ -70,12 +74,27 @@ export class GroupsRepository {
     await tx.raw('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [key]);
   }
 
+  async hasExpenses(groupId: string, tx?: Knex.Transaction): Promise<boolean> {
+    const row = await this.db(tx)('expenses')
+      .select('id')
+      .where({ group_id: groupId })
+      .whereNull('deleted_at')
+      .first();
+    return row !== undefined;
+  }
+
   listForUser(userId: string): Promise<GroupListRow[]> {
     return this.db()<GroupListRow>('groups')
       .select('groups.*')
       .select(
         this.knex.raw(
           `(SELECT COUNT(*)::int FROM group_members gm WHERE gm.group_id = groups.id AND gm.left_at IS NULL) AS member_count`,
+        ),
+      )
+      .select(
+        this.knex.raw(
+          `(SELECT gm2.user_id FROM group_members gm2 WHERE gm2.group_id = groups.id AND gm2.left_at IS NULL AND gm2.user_id <> ? LIMIT 1) AS direct_other_user_id`,
+          [userId],
         ),
       )
       .join('group_members', 'groups.id', 'group_members.group_id')
@@ -137,6 +156,7 @@ export class GroupsRepository {
     const updates: UpdateGroupPatch = {};
     if (patch.type !== undefined) updates.type = patch.type;
     if (patch.name !== undefined) updates.name = patch.name;
+    if (patch.currency !== undefined) updates.currency = patch.currency;
     if (patch.direct_key !== undefined) updates.direct_key = patch.direct_key;
     if (patch.archived_at !== undefined) updates.archived_at = patch.archived_at;
     const [row] = await this.db(tx)<GroupRow>('groups')

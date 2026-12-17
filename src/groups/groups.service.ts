@@ -9,6 +9,10 @@ import type { Knex } from 'knex';
 import { ActivityService } from '../activity/activity.service.js';
 import { UsersRepository } from '../auth/users.repository.js';
 import type { UserProfile } from '../auth/dto.js';
+import {
+  isSupportedCurrency,
+  resolveCurrency,
+} from '../currency/currencies.js';
 import { KNEX } from '../database/database.tokens.js';
 import type { GroupRow } from '../database/rows.js';
 import { BalancesService } from './balances.service.js';
@@ -17,6 +21,7 @@ import { GroupsRepository } from './groups.repository.js';
 export interface CreateGroupRequest {
   name?: string;
   otherUserId?: string;
+  currency?: string;
 }
 
 export interface AddMemberRequest {
@@ -26,14 +31,19 @@ export interface AddMemberRequest {
 
 export interface RenameGroupRequest {
   name?: string;
+  currency?: string;
 }
+
+export type PatchGroupRequest = RenameGroupRequest;
 
 export interface GroupSummary {
   id: string;
   type: string;
   name: string;
+  currency: string;
   archivedAt: string | null;
   memberCount: number;
+  directOtherUserId: string | null;
 }
 
 export interface GroupMemberView {
@@ -49,6 +59,9 @@ export interface GroupDetail {
   id: string;
   type: string;
   name: string;
+  currency: string;
+  hasExpenses: boolean;
+  directOtherUserId: string | null;
   archivedAt: string | null;
   createdAt: string;
   members: GroupMemberView[];
@@ -61,14 +74,36 @@ function firstName(user: { name: string | null; email: string }): string {
     : user.email.split('@')[0];
 }
 
-function summary(group: GroupRow, memberCount: number): GroupSummary {
+function summary(
+  group: GroupRow,
+  memberCount: number,
+  directOtherUserId: string | null = null,
+): GroupSummary {
   return {
     id: group.id,
     type: group.type,
     name: group.name,
+    currency: group.currency ?? 'EUR',
     archivedAt: group.archived_at?.toISOString() ?? null,
     memberCount,
+    directOtherUserId: group.type === 'DIRECT' ? directOtherUserId : null,
   };
+}
+
+// A supplied currency must be a supported code (HTTP 400 otherwise) for both
+// named and DIRECT groups; undefined/null/blank counts as omitted.
+function parseSuppliedCurrency(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) {
+    return undefined;
+  }
+  if (typeof raw === 'string' && raw.trim().length === 0) {
+    return undefined;
+  }
+  const code = typeof raw === 'string' ? raw.trim() : raw;
+  if (!isSupportedCurrency(code)) {
+    throw new BadRequestException('Unsupported currency');
+  }
+  return code as string;
 }
 
 @Injectable()
@@ -81,12 +116,24 @@ export class GroupsService {
     private readonly balances: BalancesService,
   ) {}
 
+  private async callerDefaultCurrency(caller: UserProfile): Promise<string> {
+    const profileDefault = (
+      caller as UserProfile & { defaultCurrency?: unknown }
+    ).defaultCurrency;
+    if (typeof profileDefault === 'string' && profileDefault.trim().length > 0) {
+      return resolveCurrency(profileDefault.trim());
+    }
+    const row = await this.users.findById(caller.id);
+    return resolveCurrency(row?.default_currency);
+  }
+
   async create(caller: UserProfile, dto: CreateGroupRequest): Promise<GroupSummary> {
     const name = typeof dto?.name === 'string' ? dto.name.trim() : '';
     const otherUserId =
       typeof dto?.otherUserId === 'string' && dto.otherUserId.trim().length > 0
         ? dto.otherUserId.trim()
         : null;
+    const suppliedCurrency = parseSuppliedCurrency(dto?.currency);
 
     if (otherUserId) {
       if (otherUserId === caller.id) {
@@ -97,6 +144,10 @@ export class GroupsService {
         throw new NotFoundException('User not found');
       }
 
+      // DIRECT omitted currency defaults to the caller's default_currency.
+      const effectiveCurrency =
+        suppliedCurrency ?? (await this.callerDefaultCurrency(caller));
+
       const directKey = [caller.id, otherUserId].sort().join(':');
       return this.knex.transaction(async (tx) => {
         await this.groups.lockDirectKey(directKey, tx);
@@ -104,7 +155,21 @@ export class GroupsService {
         if (existing) {
           const members = await this.groups.listMembers(existing.id);
           const activeCount = members.filter((m) => m.left_at === null).length;
-          return summary(existing, activeCount);
+          // Q16 reuse rule: an expense-free DIRECT thread adopts the
+          // effective currency; once it has expenses its currency is sticky.
+          let effective = existing;
+          if (
+            !(await this.groups.hasExpenses(existing.id, tx)) &&
+            effectiveCurrency !== existing.currency
+          ) {
+            await this.groups.updateGroup(
+              existing.id,
+              { currency: effectiveCurrency },
+              tx,
+            );
+            effective = { ...existing, currency: effectiveCurrency };
+          }
+          return summary(effective, activeCount, otherUserId);
         }
 
         const group = await this.groups.createGroup(
@@ -112,6 +177,7 @@ export class GroupsService {
             type: 'DIRECT',
             name: `${firstName(caller)}'s split with ${firstName(other)}`,
             directKey,
+            currency: effectiveCurrency,
           },
           tx,
         );
@@ -123,7 +189,7 @@ export class GroupsService {
           groupId: group.id,
           metadata: { groupType: group.type },
         });
-        return summary(group, 2);
+        return summary(group, 2, otherUserId);
       });
     }
 
@@ -131,8 +197,12 @@ export class GroupsService {
       throw new BadRequestException('A group name is required');
     }
 
+    const effectiveCurrency = suppliedCurrency ?? resolveCurrency(undefined);
     return this.knex.transaction(async (tx) => {
-      const group = await this.groups.createGroup({ type: 'GROUP', name }, tx);
+      const group = await this.groups.createGroup(
+        { type: 'GROUP', name, currency: effectiveCurrency },
+        tx,
+      );
       await this.groups.addMember(group.id, caller.id, tx);
       await this.activity.record(tx, {
         actorUserId: caller.id,
@@ -146,7 +216,13 @@ export class GroupsService {
 
   async list(caller: UserProfile): Promise<GroupSummary[]> {
     const rows = await this.groups.listForUser(caller.id);
-    return rows.map((row) => summary(row, Number(row.member_count)));
+    return rows.map((row) =>
+      summary(
+        row,
+        Number(row.member_count),
+        row.type === 'DIRECT' ? (row.direct_other_user_id ?? null) : null,
+      ),
+    );
   }
 
   async addMember(
@@ -261,6 +337,9 @@ export class GroupsService {
     });
   }
 
+  // Handles PATCH /groups/:id: rename and/or currency change, under the
+  // same membership/not-archived guards. A currency change is locked once
+  // the group has any (non-deleted) expense.
   async rename(
     caller: UserProfile,
     groupId: string,
@@ -274,24 +353,61 @@ export class GroupsService {
       throw new ForbiddenException('You are not a member of this group');
     }
     if (group.archived_at !== null) {
-      throw new BadRequestException('This group is archived and cannot be renamed');
+      throw new BadRequestException('This group is archived and cannot be updated');
     }
-    const name = typeof dto?.name === 'string' ? dto.name.trim() : '';
-    if (!name) {
+    const hasName = dto?.name !== undefined;
+    const hasCurrency = dto?.currency !== undefined;
+    if (!hasName && !hasCurrency) {
       throw new BadRequestException('A group name is required');
     }
-    if (name === group.name) {
+    let name: string | undefined;
+    if (hasName) {
+      name = typeof dto.name === 'string' ? dto.name.trim() : '';
+      if (!name) {
+        throw new BadRequestException('A group name is required');
+      }
+    }
+    const currency = hasCurrency
+      ? parseSuppliedCurrency(dto.currency)
+      : undefined;
+    if (hasCurrency && currency === undefined) {
+      throw new BadRequestException('Unsupported currency');
+    }
+
+    const nameChanged = name !== undefined && name !== group.name;
+    const currencyChanged = currency !== undefined && currency !== group.currency;
+    if (currencyChanged && (await this.groups.hasExpenses(groupId))) {
+      throw new BadRequestException(
+        'Group currency cannot be changed after the first expense',
+      );
+    }
+    if (!nameChanged && !currencyChanged) {
       return this.detail(caller, groupId);
     }
+
     const previousName = group.name;
+    const previousCurrency = group.currency;
+    const patch: { name?: string; currency?: string } = {};
+    if (nameChanged) patch.name = name;
+    if (currencyChanged) patch.currency = currency;
     await this.knex.transaction(async (tx) => {
-      await this.groups.updateGroup(groupId, { name }, tx);
-      await this.activity.record(tx, {
-        actorUserId: caller.id,
-        action: 'GROUP_RENAMED',
-        groupId,
-        metadata: { previousName, name },
-      });
+      await this.groups.updateGroup(groupId, patch, tx);
+      if (nameChanged) {
+        await this.activity.record(tx, {
+          actorUserId: caller.id,
+          action: 'GROUP_RENAMED',
+          groupId,
+          metadata: { previousName, name },
+        });
+      }
+      if (currencyChanged) {
+        await this.activity.record(tx, {
+          actorUserId: caller.id,
+          action: 'GROUP_CURRENCY_CHANGED',
+          groupId,
+          metadata: { previousCurrency, currency },
+        });
+      }
     });
     return this.detail(caller, groupId);
   }
@@ -311,10 +427,19 @@ export class GroupsService {
     }
 
     const members = await this.groups.listMembers(groupId);
+    const hasExpenses = Boolean(await this.groups.hasExpenses(groupId));
+    const directOtherUserId =
+      group.type === 'DIRECT'
+        ? (members.find((m) => m.left_at === null && m.user_id !== caller.id)
+            ?.user_id ?? null)
+        : null;
     return {
       id: group.id,
       type: group.type,
       name: group.name,
+      currency: group.currency ?? 'EUR',
+      hasExpenses,
+      directOtherUserId,
       archivedAt: group.archived_at?.toISOString() ?? null,
       createdAt: group.created_at.toISOString(),
       members: members.map((member) => ({

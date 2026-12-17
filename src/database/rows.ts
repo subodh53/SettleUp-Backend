@@ -15,6 +15,7 @@ export interface UserRow {
   email: string;
   name: string | null;
   status: UserStatus;
+  default_currency: string;
   password_hash: string | null;
   email_verified_at: Date | null;
   created_at: Date;
@@ -46,6 +47,7 @@ export interface GroupRow {
   id: string;
   type: GroupType;
   name: string;
+  currency: string;
   direct_key: string | null;
   archived_at: Date | null;
   created_at: Date;
