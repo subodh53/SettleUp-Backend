@@ -29,6 +29,13 @@ deployed on Render (see [Deployment](#deployment))
   email invitations that create shadow users who claim the account on accept.
 - **Activity feed & analytics** — transaction-scoped audit events per group
   and globally; per-user spend analytics by category or month.
+- **Per-group currency** — one currency per group from a curated 25-code
+  whitelist (all 2-decimal), EUR default; editable until the first expense,
+  then locked; DIRECT splits default to the caller's profile currency with
+  Q16 sticky/adopt reuse rules.
+- **User default currency** — persisted at registration and invite acceptance
+  (valid code wins / invalid preserves EUR), editable on the profile page
+  (`PATCH /auth/me`).
 - **Transactional email** — branded HTML + plain-text templates for
   verification and invitations, delivered over Resend’s HTTPS API or SMTP.
 
@@ -142,14 +149,19 @@ throttler guard, 120 req/60s):
 | Module | Responsibility |
 | --- | --- |
 | `database` | Knex instance under the `KNEX` token (`database.tokens.ts`); per-`NODE_ENV` config in `knex.config.ts`; migrations + seeds |
-| `auth` | Register/verify/login/logout/me/accept-invite, session cookies, `AuthGuard`/`CurrentUser`, argon2id, token hashing |
+| `auth` | Register/verify/login/logout/me/accept-invite, `PATCH /auth/me` for
+  name/default-currency edits, session cookies, `AuthGuard`/`CurrentUser`,
+  argon2id, token hashing |
 | `users` | `GET /users/search` (throttled 30/min; `@` queries are exact-email matches) |
 | `invitations` | `POST /invitations` — invite by email (optionally into a group); creates shadow user + token, mails the link |
-| `groups` | Group create/detail/rename, membership, `DIRECT` reuse, archival; balances via `balances.service.ts` |
+| `groups` | Group create/detail/rename, per-group currency (editable until first
+  expense, then locked), `DIRECT` reuse with Q16 rules, membership,
+  archival; balances via `balances.service.ts` |
 | `categories` | `GET /categories` (seeded list) |
 | `expenses` | Expense CRUD with `EQUAL`/`EXACT` splits (`split.ts`) |
 | `settlements` | Debt-simplification preview + execution; covered expenses lock |
-| `analytics` | `GET /analytics/me` — caller’s consumed spend by category/month |
+| `analytics` | `GET /analytics/me` — caller’s consumed spend by category/month,
+  filterable by `?currency=` (defaults to the caller’s profile currency) |
 | `activity` | Transaction-scoped event recording + group/global feeds |
 | `mail` | `AuthMailService` (verify/invite) over `@nestjs/mail` with file templates (`src/mail/templates/`, shared `layout`) |
 
@@ -180,12 +192,15 @@ Authoritative contract: the OpenAPI document at
 All routes except register/verify/login/accept-invite require the session
 cookie; money fields are integer cents.
 
-- **Auth:** `POST /auth/register`, `POST /auth/verify-email`, `POST /auth/login`,
-  `POST /auth/logout` (204), `POST /auth/accept-invite`, `GET /auth/me`
+- **Auth:** `POST /auth/register` (`defaultCurrency?`), `POST /auth/verify-email`,
+  `POST /auth/login`, `POST /auth/logout` (204), `POST /auth/accept-invite`
+  (`defaultCurrency?`), `GET /auth/me`, `PATCH /auth/me` (`name?`,
+  `defaultCurrency?`)
 - **Users:** `GET /users/search?q=…`
 - **Invitations:** `POST /invitations` `{email, groupId?}`
-- **Groups:** `POST/GET /groups`, `GET /groups/:id`, `PATCH /groups/:id`
-  (rename), `GET /groups/:id/balances`, `POST /groups/:id/members`,
+- **Groups:** `POST/GET /groups` (`currency?` body field), `GET /groups/:id`,
+  `PATCH /groups/:id` (`currency?` / rename; currency locked after first
+  expense), `GET /groups/:id/balances`, `POST /groups/:id/members`,
   `DELETE /groups/:id/members/:userId` (204)
 - **Categories:** `GET /categories`
 - **Expenses:** `POST/GET /groups/:id/expenses`, `PATCH /expenses/:id`,
@@ -193,7 +208,8 @@ cookie; money fields are integer cents.
   `EXACT` (shares must sum to the total)
 - **Settlements:** `GET /groups/:id/settlements/preview`, `POST /groups/:id/settlements`
 - **Activity:** `GET /groups/:id/activity`, `GET /activity` (paginated)
-- **Analytics:** `GET /analytics/me?from=&to=&groupBy=category|month`
+- **Analytics:** `GET /analytics/me?currency=&from=&to=&groupBy=category|month`
+  (`currency` defaults to the caller's profile currency)
 
 ## Email
 
