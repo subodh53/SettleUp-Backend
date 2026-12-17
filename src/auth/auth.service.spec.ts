@@ -146,8 +146,8 @@ describe('AuthService', () => {
     );
   });
 
-  it('Q17: valid supplied currency overwrites an existing row on register', async () => {
-    const { users, service } = setup();
+  it('rejects re-registering when the email already belongs to an active account', async () => {
+    const { users, mail, service } = setup();
     const existing: UserRow = {
       ...invitedUser,
       name: 'Ana',
@@ -155,52 +155,28 @@ describe('AuthService', () => {
       default_currency: 'GBP',
     };
     (users.findByEmail as ReturnType<typeof vi.fn>).mockResolvedValue(existing);
-    (users.update as ReturnType<typeof vi.fn>).mockResolvedValue({
-      ...existing,
-      default_currency: 'USD',
-    });
 
-    await service.register({
-      email: 'ana@example.com',
-      password: 'password123',
-      name: 'Ana',
-      defaultCurrency: 'USD',
-    });
+    await expect(
+      service.register({
+        email: 'ana@example.com',
+        password: 'password123',
+        name: 'Ana',
+        defaultCurrency: 'USD',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+
+    await expect(
+      service.register({
+        email: 'ana@example.com',
+        password: 'password123',
+        name: 'Ana',
+        defaultCurrency: 'JPY',
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
 
     expect(users.create).not.toHaveBeenCalled();
-    expect(users.update).toHaveBeenCalledWith(
-      'user-1',
-      expect.objectContaining({ default_currency: 'USD' }),
-      expect.anything(),
-    );
-  });
-
-  it('Q17: missing or invalid currency leaves an existing row untouched on register', async () => {
-    const { users, service } = setup();
-    const existing: UserRow = {
-      ...invitedUser,
-      name: 'Ana',
-      password_hash: 'existing-hash',
-      default_currency: 'GBP',
-    };
-    (users.findByEmail as ReturnType<typeof vi.fn>).mockResolvedValue(existing);
-    (users.update as ReturnType<typeof vi.fn>).mockResolvedValue(existing);
-
-    await service.register({
-      email: 'ana@example.com',
-      password: 'password123',
-      name: 'Ana',
-    });
-    await service.register({
-      email: 'ana@example.com',
-      password: 'password123',
-      name: 'Ana',
-      defaultCurrency: 'JPY',
-    });
-
-    // No patch keys at all: name/password already set and currency untouched.
     expect(users.update).not.toHaveBeenCalled();
-    expect(users.create).not.toHaveBeenCalled();
+    expect(mail.sendVerifyEmail).not.toHaveBeenCalled();
   });
 
   it('invited placeholder claimed via /register gets the supplied currency', async () => {

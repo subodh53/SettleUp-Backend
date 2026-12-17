@@ -69,6 +69,9 @@ export class AuthService {
     const token = generateOpaqueToken();
     await this.knex.transaction(async (tx) => {
       const existing = await this.users.findByEmail(email, tx);
+      if (existing && existing.password_hash) {
+        throw new BadRequestException('An account already exists with this email');
+      }
       let user: UserRow;
       if (existing) {
         const patch: Partial<UserRow> = {};
