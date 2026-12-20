@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import type { Knex } from 'knex';
 import { ActivityService } from '../activity/activity.service.js';
+import { AuthMailService } from '../mail/auth-mail.service.js';
 import { UsersRepository } from '../auth/users.repository.js';
 import type { UserProfile } from '../auth/dto.js';
 import {
@@ -114,6 +115,7 @@ export class GroupsService {
     private readonly users: UsersRepository,
     private readonly activity: ActivityService,
     private readonly balances: BalancesService,
+    private readonly mail: AuthMailService,
   ) {}
 
   private async callerDefaultCurrency(caller: UserProfile): Promise<string> {
@@ -149,7 +151,8 @@ export class GroupsService {
         suppliedCurrency ?? (await this.callerDefaultCurrency(caller));
 
       const directKey = [caller.id, otherUserId].sort().join(':');
-      return this.knex.transaction(async (tx) => {
+      let createdGroup: GroupRow | undefined;
+      const result = await this.knex.transaction(async (tx) => {
         await this.groups.lockDirectKey(directKey, tx);
         const existing = await this.groups.findActiveDirectByKey(directKey, tx);
         if (existing) {
@@ -181,6 +184,7 @@ export class GroupsService {
           },
           tx,
         );
+        createdGroup = group;
         await this.groups.addMember(group.id, caller.id, tx);
         await this.groups.addMember(group.id, other.id, tx);
         await this.activity.record(tx, {
@@ -191,6 +195,25 @@ export class GroupsService {
         });
         return summary(group, 2, otherUserId);
       });
+
+      // Notify the other person only when a new group was created (not reuse).
+      if (createdGroup) {
+        try {
+          const otherUser = await this.users.findById(otherUserId);
+          if (otherUser) {
+            await this.mail.sendGroupAddedEmail(
+              otherUser.email,
+              createdGroup.name,
+              caller.name,
+              createdGroup.id,
+            );
+          }
+        } catch {
+          // Mail failures must not fail group creation.
+        }
+      }
+
+      return result;
     }
 
     if (!name) {
@@ -282,6 +305,21 @@ export class GroupsService {
         });
       }
     });
+
+    // Notify the newly added member after the transaction commits.
+    try {
+      const notifiedUser = await this.users.findById(target.id);
+      if (notifiedUser) {
+        await this.mail.sendGroupAddedEmail(
+          notifiedUser.email,
+          group.name,
+          caller.name,
+          groupId,
+        );
+      }
+    } catch {
+      // Mail failures must not fail member add.
+    }
 
     return this.detail(caller, groupId);
   }

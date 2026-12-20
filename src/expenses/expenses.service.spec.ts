@@ -6,7 +6,9 @@ import {
 import type { Knex } from 'knex';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActivityService } from '../activity/activity.service.js';
+import type { AuthMailService } from '../mail/auth-mail.service.js';
 import type { UserProfile } from '../auth/dto.js';
+import type { UsersRepository } from '../auth/users.repository.js';
 import { CategoriesRepository } from '../categories/categories.repository.js';
 import type { CategoryRow, GroupRow } from '../database/rows.js';
 import { GroupsRepository } from '../groups/groups.repository.js';
@@ -105,6 +107,8 @@ function setup() {
   const settlements = {
     latestSettlementAt: vi.fn().mockResolvedValue(null),
   } as unknown as SettlementsRepository;
+  const users = { findById: vi.fn() } as unknown as UsersRepository;
+  const mail = { sendExpenseAddedEmail: vi.fn() } as unknown as AuthMailService;
   const service = new ExpensesService(
     knex,
     groups,
@@ -112,8 +116,10 @@ function setup() {
     expenses,
     activity,
     settlements,
+    users,
+    mail,
   );
-  return { groups, categories, expenses, activity, settlements, service, tx };
+  return { groups, categories, expenses, activity, settlements, users, mail, service, tx };
 }
 
 function mockCreateEcho(expenses: ExpensesRepository) {
@@ -280,6 +286,96 @@ describe('ExpensesService.create', () => {
         participants: [{ userId: 'user-a' }],
       }),
     ).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('sends expense-added emails to participants except the payer', async () => {
+    const { expenses, users, mail, service } = setup();
+    mockCreateEcho(expenses);
+    (users.findById as ReturnType<typeof vi.fn>).mockImplementation((id: string) =>
+      id === 'user-b' ? other : { ...caller, id: 'user-c', email: 'c@example.com', name: 'User C' },
+    );
+
+    await service.create(caller, 'group-1', {
+      description: 'Dinner',
+      amountCents: 100,
+      paidByUserId: 'user-a',
+      splitType: 'EQUAL',
+      spentAt: '2026-12-14T00:00:00.000Z',
+      participants: [{ userId: 'user-a' }, { userId: 'user-b' }],
+    });
+
+    // Payer (user-a) is skipped; user-b gets notified.
+    expect(mail.sendExpenseAddedEmail).toHaveBeenCalledTimes(1);
+    expect(mail.sendExpenseAddedEmail).toHaveBeenCalledWith(
+      'b@example.com',
+      'Dinner',
+      50,
+      'Trip',
+      'User A',
+      'group-1',
+    );
+  });
+
+  it('does not notify the payer even when the payer is not the caller', async () => {
+    const { expenses, users, mail, service } = setup();
+    mockCreateEcho(expenses);
+    (users.findById as ReturnType<typeof vi.fn>).mockImplementation((id: string) =>
+      id === 'user-a'
+        ? caller
+        : id === 'user-b'
+        ? { ...caller, id: 'user-b', email: 'b@example.com', name: 'User B' }
+        : { ...caller, id: 'user-c', email: 'c@example.com', name: 'User C' },
+    );
+
+    await service.create(caller, 'group-1', {
+      description: 'Third pays',
+      amountCents: 100,
+      paidByUserId: 'user-c',
+      splitType: 'EQUAL',
+      spentAt: '2026-12-14T00:00:00.000Z',
+      participants: [{ userId: 'user-a' }, { userId: 'user-b' }],
+    });
+
+    // payer (user-c) is not in the split; caller (user-a) and user-b are both
+    // participants who are not the payer, so both get notified.
+    expect(mail.sendExpenseAddedEmail).toHaveBeenCalledTimes(2);
+    expect(mail.sendExpenseAddedEmail).toHaveBeenCalledWith(
+      'a@example.com',
+      'Third pays',
+      50,
+      'Trip',
+      'User A',
+      'group-1',
+    );
+    expect(mail.sendExpenseAddedEmail).toHaveBeenCalledWith(
+      'b@example.com',
+      'Third pays',
+      50,
+      'Trip',
+      'User A',
+      'group-1',
+    );
+  });
+
+  it('swallows mail failures on expense creation without failing the request', async () => {
+    const { expenses, users, mail, service } = setup();
+    mockCreateEcho(expenses);
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(other);
+    (mail.sendExpenseAddedEmail as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error('mail down'),
+    );
+
+    const result = await service.create(caller, 'group-1', {
+      description: 'Dinner',
+      amountCents: 100,
+      paidByUserId: 'user-a',
+      splitType: 'EQUAL',
+      spentAt: '2026-12-14T00:00:00.000Z',
+      participants: [{ userId: 'user-a' }, { userId: 'user-b' }],
+    });
+
+    expect(result.description).toBe('Dinner');
+    expect(mail.sendExpenseAddedEmail).toHaveBeenCalled();
   });
 });
 

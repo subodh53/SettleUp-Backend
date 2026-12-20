@@ -1,0 +1,9 @@
+You've been added to {{groupName}}
+{{#if inviterName}}
+{{inviterName}} added you to {{groupName}} on SettleUp. Open the group to see shared costs, exact cents, and one balance to settle.
+{{else}}
+You've been added to {{groupName}} on SettleUp. Open the group to see shared costs, exact cents, and one balance to settle.
+{{/if}}
+Open group: {{link}}
+
+If you weren't expecting this, you can safely ignore this email.
