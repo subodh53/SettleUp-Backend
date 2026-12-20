@@ -1,0 +1,9 @@
+New expense in {{groupName}}
+{{#if payerName}}
+{{payerName}} added an expense — {{expenseDescription}} — to {{groupName}} on SettleUp. Your share is {{amount}}. Open the group to review and settle up.
+{{else}}
+A new expense — {{expenseDescription}} — was added to {{groupName}} on SettleUp. Your share is {{amount}}. Open the group to review and settle up.
+{{/if}}
+Open group: {{link}}
+
+If you weren't expecting this, you can safely ignore this email.

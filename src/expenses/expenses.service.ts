@@ -9,7 +9,9 @@ import {
 } from '@nestjs/common';
 import type { Knex } from 'knex';
 import { ActivityService } from '../activity/activity.service.js';
+import { AuthMailService } from '../mail/auth-mail.service.js';
 import type { UserProfile } from '../auth/dto.js';
+import { UsersRepository } from '../auth/users.repository.js';
 import { CategoriesRepository } from '../categories/categories.repository.js';
 import { KNEX } from '../database/database.tokens.js';
 import type { ExpenseSplitType, GroupRow } from '../database/rows.js';
@@ -114,6 +116,8 @@ export class ExpensesService {
     private readonly expenses: ExpensesRepository,
     private readonly activity: ActivityService,
     private readonly settlements: SettlementsRepository,
+    private readonly users: UsersRepository,
+    private readonly mail: AuthMailService,
   ) {}
 
   async create(
@@ -160,7 +164,7 @@ export class ExpensesService {
       amountCents: splitAmounts[index],
     }));
 
-    return this.knex.transaction(async (tx) => {
+    const result = await this.knex.transaction(async (tx) => {
       const expense = await this.expenses.create(
         {
           groupId,
@@ -184,6 +188,31 @@ export class ExpensesService {
       });
       return view;
     });
+
+    // Notify each split participant except the payer after the transaction commits.
+    for (const split of splits) {
+      if (split.userId === paidByUserId) {
+        continue;
+      }
+      try {
+        const participant = await this.users.findById(split.userId);
+        if (participant) {
+          await this.mail.sendExpenseAddedEmail(
+            participant.email,
+            description,
+            split.amountCents,
+            group.name,
+            caller.name,
+            groupId,
+          );
+        }
+      } catch {
+        // Mail failures for one recipient must not prevent notifying others
+        // or fail expense creation.
+      }
+    }
+
+    return result;
   }
 
   async list(caller: UserProfile, groupId: string): Promise<ExpenseView[]> {

@@ -6,6 +6,7 @@ import {
 import type { Knex } from 'knex';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ActivityService } from '../activity/activity.service.js';
+import type { AuthMailService } from '../mail/auth-mail.service.js';
 import type { UserProfile } from '../auth/dto.js';
 import type { UsersRepository } from '../auth/users.repository.js';
 import type { GroupRow } from '../database/rows.js';
@@ -93,8 +94,16 @@ function setup() {
   const users = { findById: vi.fn() } as unknown as UsersRepository;
   const activity = { record: vi.fn() } as unknown as ActivityService;
   const balances = { getBalances: vi.fn() } as unknown as BalancesService;
-  const service = new GroupsService(knex, groups, users, activity, balances);
-  return { groups, users, activity, balances, service };
+  const mail = { sendGroupAddedEmail: vi.fn() } as unknown as AuthMailService;
+  const service = new GroupsService(
+    knex,
+    groups,
+    users,
+    activity,
+    balances,
+    mail,
+  );
+  return { groups, users, activity, balances, mail, service };
 }
 
 describe('GroupsService.create', () => {
@@ -165,6 +174,65 @@ describe('GroupsService.create', () => {
       directOtherUserId: 'a-other',
     });
     expect(groups.addMember).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends a group-added email to the other person on new DIRECT creation', async () => {
+    const { groups, users, mail, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(otherUser);
+    (groups.findActiveDirectByKey as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (groups.createGroup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({
+        type: 'DIRECT',
+        name: "Ana's split with Ben",
+        direct_key: 'a-other:z-caller',
+      }),
+    );
+
+    await service.create(caller, { otherUserId: 'a-other' });
+
+    expect(mail.sendGroupAddedEmail).toHaveBeenCalledWith(
+      'ben@example.com',
+      "Ana's split with Ben",
+      'Ana Lee',
+      'group-1',
+    );
+  });
+
+  it('sends no group-added email when reusing an existing active DIRECT', async () => {
+    const { groups, users, mail, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(otherUser);
+    (groups.findActiveDirectByKey as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({ type: 'DIRECT', name: "Ana's split with Ben", direct_key: 'a-other:z-caller' }),
+    );
+    (groups.listMembers as ReturnType<typeof vi.fn>).mockResolvedValue([
+      { user_id: 'z-caller', left_at: null },
+      { user_id: 'a-other', left_at: null },
+    ]);
+
+    await service.create(caller, { otherUserId: 'a-other' });
+
+    expect(mail.sendGroupAddedEmail).not.toHaveBeenCalled();
+  });
+
+  it('swallows mail failures on DIRECT creation without failing the request', async () => {
+    const { groups, users, mail, service } = setup();
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(otherUser);
+    (groups.findActiveDirectByKey as ReturnType<typeof vi.fn>).mockResolvedValue(undefined);
+    (groups.createGroup as ReturnType<typeof vi.fn>).mockResolvedValue(
+      groupRow({
+        type: 'DIRECT',
+        name: "Ana's split with Ben",
+        direct_key: 'a-other:z-caller',
+      }),
+    );
+    (mail.sendGroupAddedEmail as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error('mail down'),
+    );
+
+    const result = await service.create(caller, { otherUserId: 'a-other' });
+
+    expect(result.type).toBe('DIRECT');
+    expect(mail.sendGroupAddedEmail).toHaveBeenCalled();
   });
 
   it('reuses an existing active DIRECT instead of creating a second one', async () => {
@@ -504,6 +572,81 @@ describe('GroupsService.addMember', () => {
       metadata: { memberUserId: 'm-third' },
     });
     expect(result.type).toBe('DIRECT');
+  });
+
+  it('sends a group-added email to the newly added member', async () => {
+    const { groups, users, activity, mail, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(directGroup());
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockImplementation(
+      async (_groupId: string, userId: string) => userId === 'z-caller',
+    );
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(thirdUser);
+    (groups.addMember as ReturnType<typeof vi.fn>).mockResolvedValue({});
+    (groups.countActiveMembers as ReturnType<typeof vi.fn>).mockResolvedValue(2);
+    (activity.record as ReturnType<typeof vi.fn>).mockResolvedValue({});
+    (groups.listMembers as ReturnType<typeof vi.fn>).mockResolvedValue([
+      memberRow('z-caller', 'ana@example.com', 'Ana Lee'),
+      memberRow('m-third', 'cora@example.com', 'Cora Jones'),
+    ]);
+
+    const result = await service.addMember(caller, 'group-1', {
+      userId: 'm-third',
+    });
+
+    expect(mail.sendGroupAddedEmail).toHaveBeenCalledWith(
+      'cora@example.com',
+      "Ana's split with Ben",
+      'Ana Lee',
+      'group-1',
+    );
+    expect(result.type).toBe('DIRECT');
+  });
+
+  it('sends no group-added email when the target is already an active member', async () => {
+    const { groups, users, mail, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(directGroup());
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockImplementation(
+      async (_groupId: string, userId: string) =>
+        userId === 'z-caller' || userId === 'a-other',
+    );
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(otherUser);
+    (groups.listMembers as ReturnType<typeof vi.fn>).mockResolvedValue([
+      memberRow('z-caller', 'ana@example.com', 'Ana Lee'),
+      memberRow('a-other', 'ben@example.com', 'Ben Smith'),
+    ]);
+
+    const result = await service.addMember(caller, 'group-1', {
+      userId: 'a-other',
+    });
+
+    expect(mail.sendGroupAddedEmail).not.toHaveBeenCalled();
+    expect(result.members).toHaveLength(2);
+  });
+
+  it('swallows mail failures on addMember without failing the request', async () => {
+    const { groups, users, activity, mail, service } = setup();
+    (groups.findById as ReturnType<typeof vi.fn>).mockResolvedValue(directGroup());
+    (groups.isActiveMember as ReturnType<typeof vi.fn>).mockImplementation(
+      async (_groupId: string, userId: string) => userId === 'z-caller',
+    );
+    (users.findById as ReturnType<typeof vi.fn>).mockResolvedValue(thirdUser);
+    (groups.addMember as ReturnType<typeof vi.fn>).mockResolvedValue({});
+    (groups.countActiveMembers as ReturnType<typeof vi.fn>).mockResolvedValue(2);
+    (activity.record as ReturnType<typeof vi.fn>).mockResolvedValue({});
+    (groups.listMembers as ReturnType<typeof vi.fn>).mockResolvedValue([
+      memberRow('z-caller', 'ana@example.com', 'Ana Lee'),
+      memberRow('m-third', 'cora@example.com', 'Cora Jones'),
+    ]);
+    (mail.sendGroupAddedEmail as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error('mail down'),
+    );
+
+    const result = await service.addMember(caller, 'group-1', {
+      userId: 'm-third',
+    });
+
+    expect(result.type).toBe('DIRECT');
+    expect(mail.sendGroupAddedEmail).toHaveBeenCalled();
   });
 
   it('is idempotent when the target is already an active member', async () => {
