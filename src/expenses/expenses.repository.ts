@@ -29,6 +29,7 @@ export interface ExpenseSplitRecord {
   userId: string;
   position: number;
   amountCents: number;
+  percentageBps: number | null;
 }
 
 export interface CreateExpenseInput {
@@ -55,6 +56,7 @@ export interface SplitInput {
   userId: string;
   position: number;
   amountCents: number;
+  percentageBps: number | null;
 }
 
 function toDate(value: Date | string): Date {
@@ -86,6 +88,7 @@ function toSplitRecord(row: ExpenseSplitRow): ExpenseSplitRecord {
     userId: row.user_id,
     position: Number(row.position),
     amountCents: Number(row.amount_cents),
+    percentageBps: row.percentage_bps === null ? null : Number(row.percentage_bps),
   };
 }
 
@@ -122,6 +125,7 @@ export class ExpensesRepository {
           user_id: split.userId,
           position: split.position,
           amount_cents: String(split.amountCents),
+          percentage_bps: split.percentageBps,
         })),
       )
       .returning('*');

@@ -1,6 +1,10 @@
 import { BadRequestException } from '@nestjs/common';
 import { describe, expect, it } from 'vitest';
-import { computeEqualSplits, computeExactSplits } from './split.js';
+import {
+  computeEqualSplits,
+  computeExactSplits,
+  computePercentSplits,
+} from './split.js';
 
 describe('computeEqualSplits', () => {
   it('puts the remainder on the first participant (101/3)', () => {
@@ -68,6 +72,83 @@ describe('computeExactSplits', () => {
         { userId: 'a', amountCents: 300 },
         { userId: 'b', amountCents: 600 },
       ]),
+    ).toThrow(BadRequestException);
+  });
+});
+
+describe('computePercentSplits', () => {
+  it('splits cleanly at 60/30/10', () => {
+    expect(
+      computePercentSplits(1000, [
+        { userId: 'a', percentageBps: 6000 },
+        { userId: 'b', percentageBps: 3000 },
+        { userId: 'c', percentageBps: 1000 },
+      ]),
+    ).toEqual([600, 300, 100]);
+  });
+
+  it('puts all leftover cents on the first participant', () => {
+    expect(
+      computePercentSplits(100, [
+        { userId: 'a', percentageBps: 3333 },
+        { userId: 'b', percentageBps: 3333 },
+        { userId: 'c', percentageBps: 3334 },
+      ]),
+    ).toEqual([34, 33, 33]);
+  });
+
+  it('gives a single participant at 100% the whole amount', () => {
+    expect(computePercentSplits(999, [{ userId: 'a', percentageBps: 10000 }])).toEqual([999]);
+  });
+
+  it('handles the maximum total without float overflow', () => {
+    expect(
+      computePercentSplits(1_000_000_000_000, [
+        { userId: 'a', percentageBps: 3333 },
+        { userId: 'b', percentageBps: 6667 },
+      ]),
+    ).toEqual([333_300_000_000, 666_700_000_000]);
+  });
+
+  it('rejects shares that do not sum to 10000', () => {
+    expect(() =>
+      computePercentSplits(1000, [
+        { userId: 'a', percentageBps: 6000 },
+        { userId: 'b', percentageBps: 3000 },
+      ]),
+    ).toThrow(BadRequestException);
+  });
+
+  it('rejects zero and out-of-range basis points', () => {
+    expect(() =>
+      computePercentSplits(1000, [
+        { userId: 'a', percentageBps: 0 },
+        { userId: 'b', percentageBps: 10000 },
+      ]),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      computePercentSplits(1000, [{ userId: 'a', percentageBps: 10001 }]),
+    ).toThrow(BadRequestException);
+    expect(() =>
+      computePercentSplits(1000, [
+        { userId: 'a', percentageBps: 5000.5 },
+        { userId: 'b', percentageBps: 4999.5 },
+      ]),
+    ).toThrow(BadRequestException);
+  });
+
+  it('rejects duplicate user ids', () => {
+    expect(() =>
+      computePercentSplits(1000, [
+        { userId: 'a', percentageBps: 5000 },
+        { userId: 'a', percentageBps: 5000 },
+      ]),
+    ).toThrow(BadRequestException);
+  });
+
+  it('rejects invalid totals', () => {
+    expect(() =>
+      computePercentSplits(0, [{ userId: 'a', percentageBps: 10000 }]),
     ).toThrow(BadRequestException);
   });
 });

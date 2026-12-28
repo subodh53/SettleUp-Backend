@@ -69,7 +69,7 @@ export interface CategoryRow {
   created_at: Date;
 }
 
-export type ExpenseSplitType = 'EQUAL' | 'EXACT';
+export type ExpenseSplitType = 'EQUAL' | 'EXACT' | 'PERCENT';
 
 export interface ExpenseRow {
   id: string;
@@ -94,6 +94,7 @@ export interface ExpenseSplitRow {
   user_id: string;
   position: number;
   amount_cents: string;
+  percentage_bps: number | null;
 }
 
 export interface SettlementBatchRow {

@@ -26,12 +26,14 @@ import {
 import {
   computeEqualSplits,
   computeExactSplits,
+  computePercentSplits,
   validateTotalAmountCents,
 } from './split.js';
 
 export interface ExpenseParticipantRequest {
   userId: string;
   amountCents?: number;
+  percentageBps?: number;
 }
 
 export interface CreateExpenseRequest {
@@ -59,6 +61,7 @@ export interface ExpenseSplitView {
   userId: string;
   position: number;
   amountCents: number;
+  percentageBps: number | null;
 }
 
 export interface ExpenseView {
@@ -103,6 +106,7 @@ function toView(
       userId: split.userId,
       position: Number(split.position),
       amountCents: Number(split.amountCents),
+      percentageBps: split.percentageBps,
     })),
   };
 }
@@ -151,17 +155,27 @@ export class ExpensesService {
             amountCents,
             participants.map((p) => p.userId),
           )
-        : computeExactSplits(
-            amountCents,
-            participants.map((p) => ({
-              userId: p.userId,
-              amountCents: p.amountCents as number,
-            })),
-          );
+        : splitType === 'PERCENT'
+          ? computePercentSplits(
+              amountCents,
+              participants.map((p) => ({
+                userId: p.userId,
+                percentageBps: p.percentageBps as number,
+              })),
+            )
+          : computeExactSplits(
+              amountCents,
+              participants.map((p) => ({
+                userId: p.userId,
+                amountCents: p.amountCents as number,
+              })),
+            );
     const splits: SplitInput[] = participants.map((p, index) => ({
       userId: p.userId,
       position: index,
       amountCents: splitAmounts[index],
+      percentageBps:
+        splitType === 'PERCENT' ? (p.percentageBps as number) : null,
     }));
 
     const result = await this.knex.transaction(async (tx) => {
@@ -281,6 +295,7 @@ export class ExpensesService {
       : existingSplits.map((split) => ({
           userId: split.userId,
           amountCents: Number(split.amountCents),
+          percentageBps: split.percentageBps ?? undefined,
         }));
 
     await this.assertParticipantsActive(
@@ -305,6 +320,7 @@ export class ExpensesService {
         userId: split.userId,
         position: Number(split.position),
         amountCents: Number(split.amountCents),
+        percentageBps: split.percentageBps,
       }));
     } else if (splitType === 'EQUAL') {
       const amounts = computeEqualSplits(
@@ -315,6 +331,21 @@ export class ExpensesService {
         userId: p.userId,
         position: index,
         amountCents: amounts[index],
+        percentageBps: null,
+      }));
+    } else if (splitType === 'PERCENT') {
+      const amounts = computePercentSplits(
+        amountCents,
+        participants.map((p) => ({
+          userId: p.userId,
+          percentageBps: p.percentageBps as number,
+        })),
+      );
+      splits = participants.map((p, index) => ({
+        userId: p.userId,
+        position: index,
+        amountCents: amounts[index],
+        percentageBps: p.percentageBps as number,
       }));
     } else {
       const amounts = computeExactSplits(
@@ -328,6 +359,7 @@ export class ExpensesService {
         userId: p.userId,
         position: index,
         amountCents: amounts[index],
+        percentageBps: null,
       }));
     }
 
@@ -441,21 +473,27 @@ export class ExpensesService {
   }
 
   private parseSplitType(value: unknown): ExpenseSplitType {
-    if (value === 'EQUAL' || value === 'EXACT') {
+    if (value === 'EQUAL' || value === 'EXACT' || value === 'PERCENT') {
       return value;
     }
-    throw new BadRequestException("splitType must be 'EQUAL' or 'EXACT'");
+    throw new BadRequestException(
+      "splitType must be 'EQUAL', 'EXACT', or 'PERCENT'",
+    );
   }
 
   private parseParticipants(
     value: unknown,
-  ): Array<{ userId: string; amountCents?: number }> {
+  ): Array<{ userId: string; amountCents?: number; percentageBps?: number }> {
     if (!Array.isArray(value) || value.length === 0) {
       throw new BadRequestException('participants must be a non-empty array');
     }
     const seen = new Set<string>();
     return value.map((raw) => {
-      const participant = raw as { userId?: unknown; amountCents?: unknown } | null;
+      const participant = raw as {
+        userId?: unknown;
+        amountCents?: unknown;
+        percentageBps?: unknown;
+      } | null;
       const userId =
         typeof participant?.userId === 'string' ? participant.userId.trim() : '';
       if (!userId) {
@@ -468,6 +506,7 @@ export class ExpensesService {
       return {
         userId,
         amountCents: participant?.amountCents as number | undefined,
+        percentageBps: participant?.percentageBps as number | undefined,
       };
     });
   }
