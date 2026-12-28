@@ -70,8 +70,9 @@ function splitRecord(
   userId: string,
   position: number,
   amountCents: number,
+  percentageBps: number | null = null,
 ): ExpenseSplitRecord {
-  return { expenseId: 'expense-1', userId, position, amountCents };
+  return { expenseId: 'expense-1', userId, position, amountCents, percentageBps };
 }
 
 function setup() {
@@ -128,7 +129,7 @@ function mockCreateEcho(expenses: ExpensesRepository) {
   ).mockImplementation(async (input: {
     description: string;
     amountCents: number;
-    splitType: 'EQUAL' | 'EXACT';
+    splitType: 'EQUAL' | 'EXACT' | 'PERCENT';
     categoryId: string;
     paidByUserId: string;
     spentAt: Date;
@@ -169,9 +170,9 @@ describe('ExpensesService.create', () => {
     expect(expenses.insertSplits).toHaveBeenCalledWith(
       'expense-1',
       [
-        { userId: 'user-a', position: 0, amountCents: 35 },
-        { userId: 'user-b', position: 1, amountCents: 33 },
-        { userId: 'user-c', position: 2, amountCents: 33 },
+        { userId: 'user-a', position: 0, amountCents: 35, percentageBps: null },
+        { userId: 'user-b', position: 1, amountCents: 33, percentageBps: null },
+        { userId: 'user-c', position: 2, amountCents: 33, percentageBps: null },
       ],
       expect.anything(),
     );
@@ -243,8 +244,8 @@ describe('ExpensesService.create', () => {
     expect(expenses.insertSplits).toHaveBeenCalledWith(
       'expense-1',
       [
-        { userId: 'user-a', position: 0, amountCents: 50 },
-        { userId: 'user-b', position: 1, amountCents: 50 },
+        { userId: 'user-a', position: 0, amountCents: 50, percentageBps: null },
+        { userId: 'user-b', position: 1, amountCents: 50, percentageBps: null },
       ],
       expect.anything(),
     );
@@ -377,6 +378,76 @@ describe('ExpensesService.create', () => {
     expect(result.description).toBe('Dinner');
     expect(mail.sendExpenseAddedEmail).toHaveBeenCalled();
   });
+
+  it('creates a PERCENT split storing computed cents and basis points', async () => {
+    const { expenses, service } = setup();
+    mockCreateEcho(expenses);
+
+    const result = await service.create(caller, 'group-1', {
+      description: 'Rent share',
+      amountCents: 9000,
+      paidByUserId: 'user-a',
+      splitType: 'PERCENT',
+      spentAt: '2026-12-14T00:00:00.000Z',
+      participants: [
+        { userId: 'user-a', percentageBps: 6000 },
+        { userId: 'user-b', percentageBps: 3000 },
+        { userId: 'user-c', percentageBps: 1000 },
+      ],
+    });
+
+    expect(expenses.insertSplits).toHaveBeenCalledWith(
+      'expense-1',
+      [
+        { userId: 'user-a', position: 0, amountCents: 5400, percentageBps: 6000 },
+        { userId: 'user-b', position: 1, amountCents: 2700, percentageBps: 3000 },
+        { userId: 'user-c', position: 2, amountCents: 900, percentageBps: 1000 },
+      ],
+      expect.anything(),
+    );
+    expect(result.splitType).toBe('PERCENT');
+    expect(result.splits.map((s) => s.percentageBps)).toEqual([6000, 3000, 1000]);
+  });
+
+  it('rejects a PERCENT split whose shares do not sum to 100% with 400', async () => {
+    const { expenses, service } = setup();
+    mockCreateEcho(expenses);
+
+    await expect(
+      service.create(caller, 'group-1', {
+        description: 'Bad percent',
+        amountCents: 1000,
+        paidByUserId: 'user-a',
+        splitType: 'PERCENT',
+        spentAt: '2026-12-14T00:00:00.000Z',
+        participants: [
+          { userId: 'user-a', percentageBps: 6000 },
+          { userId: 'user-b', percentageBps: 3000 },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(expenses.create).not.toHaveBeenCalled();
+  });
+
+  it('rejects a PERCENT split with a zero share with 400', async () => {
+    const { expenses, service } = setup();
+    mockCreateEcho(expenses);
+
+    await expect(
+      service.create(caller, 'group-1', {
+        description: 'Zero percent',
+        amountCents: 1000,
+        paidByUserId: 'user-a',
+        splitType: 'PERCENT',
+        spentAt: '2026-12-14T00:00:00.000Z',
+        participants: [
+          { userId: 'user-a', percentageBps: 0 },
+          { userId: 'user-b', percentageBps: 10000 },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(expenses.create).not.toHaveBeenCalled();
+  });
 });
 
 describe('ExpensesService.update', () => {
@@ -393,6 +464,48 @@ describe('ExpensesService.update', () => {
       splitRecord('user-a', 0, 500),
       splitRecord('user-b', 1, 500),
     ]);
+    return ctx;
+  }
+
+  function mockUpdateEcho(expenses: ExpensesRepository) {
+    (expenses.update as ReturnType<typeof vi.fn>).mockImplementation(
+      async (
+        _id: string,
+        input: {
+          description: string;
+          amountCents: number;
+          splitType: 'EQUAL' | 'EXACT' | 'PERCENT';
+          categoryId: string;
+          paidByUserId: string;
+          spentAt: Date;
+        },
+      ) =>
+        expenseRecord({
+          description: input.description,
+          amountCents: input.amountCents,
+          splitType: input.splitType,
+          categoryId: input.categoryId,
+          paidByUserId: input.paidByUserId,
+          spentAt: input.spentAt,
+          version: 2,
+        }),
+    );
+  }
+
+  function percentSetup() {
+    const ctx = existingSetup();
+    (ctx.expenses.findById as ReturnType<typeof vi.fn>).mockResolvedValue(
+      expenseRecord({
+        createdByUserId: 'user-a',
+        amountCents: 1000,
+        splitType: 'PERCENT',
+      }),
+    );
+    (ctx.expenses.listSplits as ReturnType<typeof vi.fn>).mockResolvedValue([
+      splitRecord('user-a', 0, 600, 6000),
+      splitRecord('user-b', 1, 400, 4000),
+    ]);
+    mockUpdateEcho(ctx.expenses);
     return ctx;
   }
 
@@ -456,7 +569,7 @@ describe('ExpensesService.update', () => {
         input: {
           description: string;
           amountCents: number;
-          splitType: 'EQUAL' | 'EXACT';
+          splitType: 'EQUAL' | 'EXACT' | 'PERCENT';
           categoryId: string;
           paidByUserId: string;
           spentAt: Date;
@@ -483,8 +596,8 @@ describe('ExpensesService.update', () => {
     expect(result.description).toBe('Bigger dinner');
     // EQUAL recomputed over the existing participants.
     expect(result.splits).toEqual([
-      { userId: 'user-a', position: 0, amountCents: 550 },
-      { userId: 'user-b', position: 1, amountCents: 550 },
+      { userId: 'user-a', position: 0, amountCents: 550, percentageBps: null },
+      { userId: 'user-b', position: 1, amountCents: 550, percentageBps: null },
     ]);
     expect(expenses.replaceSplits).toHaveBeenCalled();
     expect(activity.record).toHaveBeenCalledWith(expect.anything(), {
@@ -497,6 +610,80 @@ describe('ExpensesService.update', () => {
         after: expect.objectContaining({ amountCents: 1100, version: 2 }),
       }),
     });
+  });
+
+  it('recomputes a PERCENT expense from stored basis points on an amount-only edit', async () => {
+    const { service } = percentSetup();
+
+    const result = await service.update(caller, 'expense-1', {
+      amountCents: 2000,
+    });
+
+    expect(result.splits).toEqual([
+      { userId: 'user-a', position: 0, amountCents: 1200, percentageBps: 6000 },
+      { userId: 'user-b', position: 1, amountCents: 800, percentageBps: 4000 },
+    ]);
+  });
+
+  it('applies new participants to a PERCENT expense on edit', async () => {
+    const { service } = percentSetup();
+
+    const result = await service.update(caller, 'expense-1', {
+      participants: [
+        { userId: 'user-a', percentageBps: 2500 },
+        { userId: 'user-b', percentageBps: 7500 },
+      ],
+    });
+
+    expect(result.splits).toEqual([
+      { userId: 'user-a', position: 0, amountCents: 250, percentageBps: 2500 },
+      { userId: 'user-b', position: 1, amountCents: 750, percentageBps: 7500 },
+    ]);
+  });
+
+  it('rejects a PERCENT edit whose shares do not sum to 100% with 400', async () => {
+    const { expenses, service } = percentSetup();
+
+    await expect(
+      service.update(caller, 'expense-1', {
+        participants: [
+          { userId: 'user-a', percentageBps: 5000 },
+          { userId: 'user-b', percentageBps: 4000 },
+        ],
+      }),
+    ).rejects.toBeInstanceOf(BadRequestException);
+    expect(expenses.update).not.toHaveBeenCalled();
+  });
+
+  it('switches an EQUAL expense to PERCENT and back to EXACT on edit', async () => {
+    const { expenses, service } = existingSetup();
+    mockUpdateEcho(expenses);
+
+    const percentResult = await service.update(caller, 'expense-1', {
+      splitType: 'PERCENT',
+      participants: [
+        { userId: 'user-a', percentageBps: 7000 },
+        { userId: 'user-b', percentageBps: 3000 },
+      ],
+    });
+    expect(percentResult.splitType).toBe('PERCENT');
+    expect(percentResult.splits).toEqual([
+      { userId: 'user-a', position: 0, amountCents: 700, percentageBps: 7000 },
+      { userId: 'user-b', position: 1, amountCents: 300, percentageBps: 3000 },
+    ]);
+
+    const exactResult = await service.update(caller, 'expense-1', {
+      splitType: 'EXACT',
+      participants: [
+        { userId: 'user-a', amountCents: 400 },
+        { userId: 'user-b', amountCents: 600 },
+      ],
+    });
+    expect(exactResult.splitType).toBe('EXACT');
+    expect(exactResult.splits).toEqual([
+      { userId: 'user-a', position: 0, amountCents: 400, percentageBps: null },
+      { userId: 'user-b', position: 1, amountCents: 600, percentageBps: null },
+    ]);
   });
 });
 
